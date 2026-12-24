@@ -664,8 +664,25 @@
     return supabaseUrl + '/storage/v1/object/public/tv-media/' + storagePath;
   }
 
+  function youtubeVideoId(value) {
+    try {
+      const url = new URL(String(value || '').trim());
+      if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+      const host = url.hostname.toLowerCase();
+      let id = '';
+      if (host === 'youtu.be') {
+        id = /^\/([^/]+)\/?$/.exec(url.pathname)?.[1] || '';
+      } else if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(host)) {
+        if (url.pathname === '/watch') id = url.searchParams.get('v') || '';
+        else id = /^\/(?:shorts|embed|live)\/([^/]+)\/?$/.exec(url.pathname)?.[1] || '';
+      }
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+    } catch { return ''; }
+  }
+
   function videoSource(item) {
     if (!item) return '';
+    if (embedSource(item)) return '';
     return item.source_url ||
       item.external_video_url ||
       item.video_url ||
@@ -678,7 +695,24 @@
 
   function embedSource(item) {
     if (!item) return '';
-    return item.embed_url || item.external_embed_url || item.iframe_url || '';
+    var id = youtubeVideoId(item.source_url || item.external_video_url || item.embed_url || item.external_embed_url || item.iframe_url || '');
+    return id ? 'https://www.youtube.com/embed/' + id + '?autoplay=0&rel=0' : '';
+  }
+
+  function renderYoutubePrompt(container, embed, title) {
+    var id = youtubeVideoId(embed);
+    if (!container || !id) return;
+    var safeEmbed = 'https://www.youtube.com/embed/' + id + '?autoplay=0&rel=0';
+    var watch = 'https://www.youtube.com/watch?v=' + id;
+    container.innerHTML = '<div class="tv-screen-placeholder"><div><strong>YouTube video</strong>' +
+      '<button class="tv-btn" type="button" data-tv-load-youtube>Load YouTube player</button> ' +
+      '<a class="tv-btn" href="' + watch + '" target="_blank" rel="noopener noreferrer">Watch on YouTube</a></div></div>';
+    container.querySelector('[data-tv-load-youtube]').addEventListener('click', function (event) {
+      event.stopPropagation();
+      container.innerHTML = '<iframe class="tv-inline-frame" src="' + safeEmbed + '" title="' + escapeHtml(title) +
+        '" loading="lazy" allow="fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>' +
+        '<a href="' + watch + '" target="_blank" rel="noopener noreferrer">Watch on YouTube if playback is unavailable</a>';
+    }, { once: true });
   }
 
   function hasPlayableVideo(item) {
@@ -928,7 +962,9 @@
       : [];
     var base = channelItems.length ? channelItems : playable;
     state.lineupKey = currentLineupKey();
-    state.playlist = shuffleItems(base, state.lineupKey + ':' + (channelSlug || 'all'));
+    // Linked YouTube videos require explicit selection; don't interrupt an otherwise native autoplay lineup.
+    var native = base.filter(function (item) { return Boolean(videoSource(item)); });
+    state.playlist = shuffleItems(native.length ? native : base, state.lineupKey + ':' + (channelSlug || 'all'));
     state.playlistIndex = state.playlist.length ? 0 : -1;
   }
 
@@ -1175,7 +1211,7 @@
     }
 
     if (embed) {
-      thumb.innerHTML = '<iframe class="tv-inline-frame" src="' + escapeHtml(embed) + '" title="' + escapeHtml(title) + '" loading="eager" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>';
+      renderYoutubePrompt(thumb, embed, title);
     }
   }
 
@@ -1814,7 +1850,7 @@
 
     if (embed) {
       stopActivePlayback();
-      el.screen.innerHTML = '<iframe src="' + escapeHtml(embed) + '" title="' + escapeHtml(title) + '" loading="eager" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>';
+      renderYoutubePrompt(el.screen, embed, title);
       return;
     }
 
@@ -1968,20 +2004,29 @@
     if (!session) throw new Error('Sign in first.');
     if (!channelSlug) throw new Error('Choose a channel.');
     if (!title) throw new Error('Enter a title.');
-    if (!file || typeof file.size !== 'number') throw new Error('Choose a video file.');
-    if (file.size > MAX_UPLOAD_BYTES) throw new Error('50MB max while Faceless TV is in test mode. Choose a smaller video for now.');
+    var sourceUrl = String(upload.source_url || '').trim();
+    if (sourceUrl && file) throw new Error('Choose a video file or YouTube link, not both.');
+    if (sourceUrl && (!youtubeVideoId(sourceUrl) || upload.rights_confirmed !== true || upload.visibility !== 'public')) throw new Error('Confirm sharing rights and enter a valid public YouTube URL.');
+    if (!sourceUrl && (!file || typeof file.size !== 'number')) throw new Error('Choose a video file or YouTube link.');
+    if (file && file.size > MAX_UPLOAD_BYTES) throw new Error('50MB max while Faceless TV is in test mode. Choose a smaller video for now.');
 
-    var safeName = file.name || upload.file_name || 'clip.webm';
+    var safeName = file && file.name || upload.file_name || 'clip.webm';
     var body = new FormData();
     body.append('channel_slug', channelSlug);
     body.append('title', title);
     body.append('description', upload.description || '');
     body.append('visibility', upload.visibility || 'public');
-    body.append('file_name', safeName);
-    body.append('file_type', file.type || upload.file_type || 'video/webm');
-    body.append('file_size_bytes', String(file.size));
-    body.append('publish_to_directory', upload.publish_to_directory === false ? 'false' : 'true');
-    body.append('file', file, safeName);
+    if (sourceUrl) {
+      body.append('source_url', sourceUrl);
+      body.append('rights_confirmed', 'true');
+      body.append('publish_to_directory', 'false');
+    } else {
+      body.append('file_name', safeName);
+      body.append('file_type', file.type || upload.file_type || 'video/webm');
+      body.append('file_size_bytes', String(file.size));
+      body.append('publish_to_directory', upload.publish_to_directory === false ? 'false' : 'true');
+      body.append('file', file, safeName);
+    }
 
     return fetchJson(API.uploads, {
       method: 'POST',
@@ -2254,6 +2299,8 @@
       var description = el.uploadForm.description.value;
       var visibility = el.uploadForm.visibility.value;
       var file = selectedUploadFile();
+      var sourceUrl = String(el.uploadForm.source_url.value || '').trim();
+      var rights = el.uploadForm.rights_confirmed.checked;
       updateUploadSizeNote(file);
 
       if (!channelSlug) {
@@ -2264,11 +2311,17 @@
         setStatus(el.uploadStatus, 'Enter a title.', 'error');
         return;
       }
-      if (!file) {
-        setStatus(el.uploadStatus, 'Choose a video file.', 'error');
+      if (sourceUrl && file) {
+        setStatus(el.uploadStatus, 'Choose a video file or YouTube link, not both.', 'error'); return;
+      }
+      if (sourceUrl && (!youtubeVideoId(sourceUrl) || !rights || visibility !== 'public')) {
+        setStatus(el.uploadStatus, 'Enter a valid public YouTube link and confirm sharing rights.', 'error'); return;
+      }
+      if (!file && !sourceUrl) {
+        setStatus(el.uploadStatus, 'Choose a video file or YouTube link.', 'error');
         return;
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
+      if (file && file.size > MAX_UPLOAD_BYTES) {
         setStatus(el.uploadStatus, '50MB max while Faceless TV is in test mode. Choose a smaller video for now.', 'error');
         return;
       }
@@ -2282,6 +2335,8 @@
           description: description,
           visibility: visibility,
           file: file,
+          source_url: sourceUrl,
+          rights_confirmed: rights,
           headers: authHeaders(),
         });
         setStatus(el.uploadStatus, 'Upload published: ' + (result.upload && result.upload.title ? result.upload.title : 'done'), 'success');
@@ -2294,7 +2349,7 @@
         setCompressionStatus('');
         await loadNetwork();
       } catch (err) {
-        if (!state.localMode) {
+        if (!state.localMode || sourceUrl) {
           setStatus(el.uploadStatus, err.message || 'Upload failed.', 'error');
           return;
         }
