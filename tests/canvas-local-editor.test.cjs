@@ -24,3 +24,35 @@ assert(script.includes('if (toBoard && !toTv)'));
 assert(!html.includes('id="postToBoard" type="checkbox" checked'));
 assert(script.includes("mix.destination.stream.getAudioTracks().forEach"));
 console.log('Canvas syntax, gain/fade/mute and local-first publishing path checks passed.');
+
+// Reproduce the header-only download and reject it before an export is cached.
+const validateStart = script.indexOf('    function waitForMedia');
+const validateEnd = script.indexOf('    async function startExport', validateStart);
+const probe = new EventTarget();
+probe.readyState = 2;
+probe.videoWidth = 1080;
+probe.videoHeight = 1920;
+probe.duration = 3;
+probe.seeking = false;
+probe.currentTime = 0;
+probe.removeAttribute = () => {};
+probe.load = () => {};
+let revoked = false;
+const exportContext = vm.createContext({
+  document: { createElement: () => probe },
+  URL: { createObjectURL: () => 'blob:fixture', revokeObjectURL: () => { revoked = true; } },
+  setTimeout, clearTimeout,
+});
+vm.runInContext(script.slice(validateStart, validateEnd), exportContext);
+(async () => {
+  await assert.rejects(exportContext.validateRenderedVideo({size: 110}, 3), /incomplete video/);
+  await assert.doesNotReject(exportContext.validateRenderedVideo({size: 12000}, 3));
+  assert(revoked, 'temporary playback URL must be revoked');
+  probe.duration = 0.1;
+  await assert.rejects(exportContext.validateRenderedVideo({size: 12000}, 3), /ended before/);
+  assert(script.indexOf('await validateRenderedVideo(videoBlob') < script.indexOf("rememberExport(videoBlob, 'video'"));
+  assert(script.includes('captureContext.drawImage(exportCanvas, 0, 0)'));
+  assert(script.includes('track.requestFrame()'));
+  assert(script.includes('await validateRenderedVideo(compressed, STATE.duration)'));
+  console.log('Header-only export rejection, decoded-media validation and publication guards passed.');
+})().catch(error => { console.error(error); process.exitCode = 1; });
