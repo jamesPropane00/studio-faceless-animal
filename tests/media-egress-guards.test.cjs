@@ -1,0 +1,41 @@
+const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+const root=path.resolve(__dirname,'..');
+const tv = fs.readFileSync(path.join(root,'assets/js/tv-network.js'),'utf8');
+const radio = fs.readFileSync(path.join(root,'radio.html'),'utf8');
+const widget = fs.readFileSync(path.join(root,'assets/js/radio-widget.js'),'utf8');
+new vm.Script(tv); new vm.Script(widget);
+const nativeScript=[...radio.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(m=>m[1]).find(s=>s.includes('function loadAudioTrack'));
+assert(nativeScript);new vm.Script(nativeScript);
+const slice=(s,a,b)=>{const start=s.indexOf(a),end=s.indexOf(b,start+1);assert(start>=0&&end>start);return s.slice(start,end)};
+const fixture='https://mock.invalid/never-fetch.mp4';
+let click,plays=0,loads=0;
+const media={classList:{contains: k=>k==='tv-main-video'},addEventListener(){},play(){plays++;return Promise.resolve()},load(){loads++}};
+const node={innerHTML:'',querySelector:()=>({addEventListener:(name,fn)=>{assert.equal(name,'click');click=fn;}})};
+let context=vm.createContext({escapeHtml:s=>String(s),state:{soundUnlocked:false},stopActivePlayback(){},activateVideos(){},playMainVideoNow(){plays++}});
+vm.runInContext(slice(tv,'  function mainVideoMarkup','  function stopActivePlayback'),context);
+context.renderNativeVideoPrompt(node,fixture,'Fixture','cover.png');
+assert(!node.innerHTML.includes(fixture));assert(!node.innerHTML.includes('<video'));assert.equal(plays,0);
+click();assert(node.innerHTML.includes(fixture));assert(node.innerHTML.includes('preload="none"'));assert(!node.innerHTML.includes(' autoplay'));assert.equal(plays,1);
+context=vm.createContext({state:{soundUnlocked:false},bindSoundToggle(){},qsa:()=>[media],syncScreenRatio(){},queueRatioChecks(){}});
+vm.runInContext(slice(tv,'  function activateVideos(root)','  function setShellMode()'),context);
+context.activateVideos(node);assert.equal(media.autoplay,false);assert.equal(media.preload,'none');assert.equal(plays,1);assert.equal(loads,0);
+assert(!tv.includes("escapeHtml(source) + '#t=0.1"));
+assert(!tv.includes("video.addEventListener('ended', playNextUpload"));
+assert(!tv.includes("video.addEventListener('ended', function () { playArchiveOffset"));
+assert(radio.includes('id="rp-audio-player" preload="none"'));assert(widget.includes("audioEl.preload = 'none'"));assert(!widget.includes('if (savedPlaying)'));
+function fakeAudio(){
+  let src='', plays=0, resets=0;
+  return {paused:true,loop:false,dataset:{},get src(){return src},set src(x){src=x},get plays(){return plays},get resets(){return resets},
+    pause(){this.paused=true},removeAttribute(name){assert.equal(name,'src');src=''},load(){resets++},play(){plays++;this.paused=false;return Promise.resolve()},addEventListener(){}};
+}
+let music=fakeAudio(), session={current_time:'0'};
+const tracks=[{src:'https://mock.invalid/track-a.mp3',title:'A'},{src:'https://mock.invalid/track-b.mp3',title:'B'}];
+context=vm.createContext({getActiveAudioTracks:()=>tracks,audioEl:music,initAudio(){},audioTrackIdx:0,ss:(k,v)=>v===undefined?session[k]:(session[k]=v),setNowPlayingText(){},setPlayIcon(){}});
+vm.runInContext(slice(widget,'  function loadAudioTrack(idx','  function audioPlayPause()'),context);
+context.loadAudioTrack(1,false);assert.equal(music.src,'');assert.equal(music.plays,0);assert.equal(context.audioTrackIdx,1);
+context.loadAudioTrack(1,true,0);assert.equal(music.src,tracks[1].src);assert.equal(music.plays,1);
+music=fakeAudio();context=vm.createContext({AUDIO_TRACKS:tracks,audioEl:music,audioTrackIdx:0,nowPlaying:null,updateTrackListActive(){},console:{log(){}}});
+vm.runInContext(slice(nativeScript,'      function loadAudioTrack(idx','      function nextAudioTrackIndex()'),context);
+context.loadAudioTrack(1,false);assert.equal(music.src,'');assert.equal(music.plays,0);assert.equal(context.audioTrackIdx,1);
+context.loadAudioTrack(1,true);assert.equal(music.src,tracks[1].src);assert.equal(music.plays,1);
+console.log('PASS: TV initial and archive cover-only rendering; native video no fetch/play on initialization; explicit Play activates one source; radio and widget paused skip only select metadata, explicit Play starts the correct track; no persisted autoplay.');
