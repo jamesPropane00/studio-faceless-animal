@@ -1071,7 +1071,21 @@
 
   function mainVideoMarkup(source) {
     var button = state.soundUnlocked ? '' : '<button class="tv-sound-toggle" type="button" data-tv-sound-toggle aria-label="Turn on TV sound">Sound</button>';
-    return '<video class="tv-main-video" controls autoplay muted playsinline preload="metadata" src="' + escapeHtml(source) + '"></video>' + button;
+    return '<video class="tv-main-video" controls muted playsinline preload="none" src="' + escapeHtml(source) + '"></video>' + button;
+  }
+
+  // Display only a static cover until a viewer requests this particular video.
+  function renderNativeVideoPrompt(container, source, title, image) {
+    container.innerHTML = '<div class="tv-screen-placeholder"><div><img alt="" loading="lazy" src="' +
+      escapeHtml(image || 'assets/neon-dreams/covers/cover-thumb.jpg') +
+      '"><strong>' + escapeHtml(title) + '</strong><button class="tv-btn" type="button" data-tv-load-native>Play video</button></div></div>';
+    var button = container.querySelector('[data-tv-load-native]');
+    button.addEventListener('click', function () {
+      stopActivePlayback();
+      container.innerHTML = mainVideoMarkup(source);
+      activateVideos(container);
+      playMainVideoNow(container);
+    }, { once: true });
   }
 
   function stopActivePlayback() {
@@ -1112,6 +1126,8 @@
     if (current) {
       featureUpload(current);
       setActiveCard(uploadKey(current));
+      var loadButton = el.screen && el.screen.querySelector('[data-tv-load-native]');
+      if (loadButton) loadButton.click();
       return;
     }
     renderEmptyFeature();
@@ -1120,20 +1136,11 @@
   function playMainVideoNow(root) {
     var video = root && root.querySelector ? root.querySelector('.tv-main-video') : null;
     if (!video) return;
-    var start = function () {
-      try {
-        var playPromise = video.play();
-        if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch(function () {});
-        }
-      } catch (err) {}
-    };
-    if (video.readyState >= 2) {
-      start();
-    } else {
-      video.addEventListener('loadeddata', start, { once: true });
-      video.addEventListener('canplay', start, { once: true });
-    }
+    // play() on the explicit click starts the request even with preload="none".
+    try {
+      var playPromise = video.play();
+      if (playPromise && typeof playPromise.catch === 'function') playPromise.catch(function () {});
+    } catch (err) {}
   }
 
   function restoreInlineArchiveCard(card) {
@@ -1147,9 +1154,7 @@
     var duration = card.getAttribute('data-duration') || 'Video';
     var embed = card.getAttribute('data-embed') || '';
     thumb.innerHTML = [
-      source
-        ? '<video class="tv-thumb-video" muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>'
-        : '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
+      '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
       '<button class="tv-play" type="button" aria-label="Play ' + escapeHtml(card.getAttribute('data-title') || 'video') + '"><span class="tv-play-mark" aria-hidden="true"><i></i><i></i></span></button>',
       '<span class="tv-meta">' + escapeHtml(duration) + '</span>',
     ].join('');
@@ -1187,7 +1192,7 @@
     card.classList.add('is-inline-playing');
 
     if (source) {
-      thumb.innerHTML = '<video class="tv-inline-video" controls autoplay playsinline preload="metadata" src="' + escapeHtml(source) + '"></video>';
+      thumb.innerHTML = '<video class="tv-inline-video" controls playsinline preload="none" src="' + escapeHtml(source) + '"></video>';
       var video = thumb.querySelector('.tv-inline-video');
       if (video) {
         video.muted = false;
@@ -1205,7 +1210,7 @@
           playPromise.catch(function () {});
         }
         bindInlineArchiveSwipe(video, card);
-        video.addEventListener('ended', function () { playArchiveOffset(card, 1); });
+        // Continue only on the viewer's next explicit selection or swipe.
       }
       return;
     }
@@ -1424,9 +1429,7 @@
         '<article class="tv-channel-video" data-channel-video-key="' + escapeHtml(key) + '">',
           '<a class="tv-channel-video-main" href="tv.html?channel=' + encodeURIComponent(slug) + '&video=' + encodeURIComponent(key) + '#tv-watch">',
             '<span class="tv-channel-video-thumb">',
-              source
-                ? '<video muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>'
-                : '<img src="' + escapeHtml(imageUrl) + '" alt="" loading="lazy" />',
+              '<img src="' + escapeHtml(imageUrl) + '" alt="" loading="lazy" />',
             '</span>',
             '<strong>' + escapeHtml(title) + '</strong>',
             '<small>' + escapeHtml(item.description || item.copy || 'Faceless TV video') + '</small>',
@@ -1496,7 +1499,7 @@
 
     el.recentUploads.innerHTML = playable.slice(0, 10).map(function (item) {
       var source = videoSource(item);
-      var preview = source ? '<video class="tv-upload-preview" muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>' : '';
+      var preview = '<img class="tv-upload-preview" loading="lazy" alt="" src="' + escapeHtml(item.thumb_url || item.image || 'assets/neon-dreams/covers/cover-thumb.jpg') + '">';
       return [
         '<div class="tv-list-item">',
           '<strong>' + escapeHtml(item.title || 'Untitled broadcast') + '</strong>',
@@ -1709,9 +1712,7 @@
       return [
         '<article class="tv-card" tabindex="0" data-key="' + escapeHtml(key) + '" data-upload-id="' + escapeHtml(uploadId) + '" data-title="' + escapeHtml(title) + '" data-copy="' + escapeHtml(description) + '" data-image="' + escapeHtml(image) + '" data-duration="' + escapeHtml(duration) + '" data-source="' + escapeHtml(source) + '" data-embed="' + escapeHtml(embed) + '" data-likes="' + escapeHtml(likes) + '" data-dislikes="' + escapeHtml(dislikes) + '" data-file-type="' + escapeHtml(fileType) + '" data-channel-slug="' + escapeHtml(channelSlug) + '" data-channel-name="' + escapeHtml(channelName) + '">',
           '<div class="tv-thumb">',
-            source
-              ? '<video class="tv-thumb-video" muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>'
-              : '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
+            '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
             '<button class="tv-play" type="button" aria-label="Play ' + escapeHtml(title) + '"><span class="tv-play-mark" aria-hidden="true"><i></i><i></i></span></button>',
             '<span class="tv-meta">' + escapeHtml(duration) + '</span>',
           '</div>',
@@ -1757,7 +1758,7 @@
       renderEmptyFeature();
       return;
     }
-    state.autoplaying = true;
+    state.autoplaying = false;
     featureUpload(first);
     setActiveCard(uploadKey(first));
   }
@@ -1843,8 +1844,7 @@
 
     if (source) {
       stopActivePlayback();
-      el.screen.innerHTML = mainVideoMarkup(source);
-      activateVideos(el.screen);
+      renderNativeVideoPrompt(el.screen, source, title, item.thumb_url || item.image);
       return;
     }
 
@@ -1885,67 +1885,21 @@
       try {
         var isMain = video.classList.contains('tv-main-video');
         var isInlineArchive = video.classList.contains('tv-inline-video');
-        video.muted = isMain ? !state.soundUnlocked : true;
+        video.muted = isMain ? !state.soundUnlocked : !isInlineArchive;
         video.defaultMuted = video.muted;
         video.playsInline = true;
-        video.autoplay = isMain || isInlineArchive;
-        video.loop = !isMain && !isInlineArchive;
-        video.preload = 'metadata';
-
-        if (isInlineArchive) {
-          video.controls = true;
-          return;
-        }
-
-        if (!isMain) {
-          video.autoplay = false;
-          video.controls = false;
-          video.pause();
-          video.addEventListener('error', function () {
-            var thumb = video.closest ? video.closest('.tv-thumb, .tv-channel-video-thumb') : null;
-            if (thumb) thumb.classList.add('is-video-preview-unavailable');
-          }, { once: true });
-          video.addEventListener('loadedmetadata', function () {
-            try {
-              if (Number.isFinite(video.duration) && video.duration > 0.2) video.currentTime = 0.1;
-            } catch (err) {}
-          }, { once: true });
-          return;
-        }
-
+        video.autoplay = false;
+        video.loop = false;
+        video.preload = 'none';
+        video.controls = isMain || isInlineArchive;
         if (isMain) {
-          video.addEventListener('loadedmetadata', function () { syncScreenRatio(video); });
-          video.addEventListener('loadeddata', function () { syncScreenRatio(video); });
-          video.addEventListener('canplay', function () { syncScreenRatio(video); });
-          video.addEventListener('playing', function () { syncScreenRatio(video); });
-          video.addEventListener('resize', function () { syncScreenRatio(video); });
+          ['loadedmetadata','loadeddata','canplay','playing','resize'].forEach(function (event) {
+            video.addEventListener(event, function () { syncScreenRatio(video); });
+          });
           syncScreenRatio(video);
           queueRatioChecks(video);
-          if (!state.manualSelection) {
-            video.addEventListener('ended', playNextUpload, { once: true });
-          }
-          video.addEventListener('error', function () {
-            if (!state.manualSelection) window.setTimeout(playNextUpload, 800);
-          }, { once: true });
         }
-
-        var startPreview = function () {
-          try {
-            if (video.ended && Number.isFinite(video.duration)) video.currentTime = 0;
-            var playPromise = video.play();
-            if (playPromise && typeof playPromise.catch === 'function') {
-              playPromise.catch(function () {});
-            }
-          } catch (err) {}
-        };
-
-        if (video.readyState >= 2) {
-          startPreview();
-        } else {
-          video.addEventListener('loadeddata', startPreview, { once: true });
-          video.addEventListener('canplay', startPreview, { once: true });
-          video.load();
-        }
+        // No load(), play(), automatic next, or background retry here.
       } catch (err) {}
     });
   }

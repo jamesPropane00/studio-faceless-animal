@@ -2045,7 +2045,7 @@
 
         <!-- Station 1: Native Audio Player -->
         <div id="rp-station-1" role="region" aria-label="Station 1 — Original">
-          <audio id="rp-audio-player" preload="metadata" style="display:none;"></audio>
+          <audio id="rp-audio-player" preload="none" style="display:none;"></audio>
           <div class="rp-audio-player">
             <div id="rp-track-list" class="rp-track-list">
               <p class="rp-no-tracks-msg">Tracks coming soon — drop back in shortly.</p>
@@ -3072,7 +3072,7 @@
           }
 
           audioTrackIdx = 0;
-          if (audioEl) { audioEl.pause(); audioEl.src = ''; setPlayIcon(false); }
+          if (audioEl) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); setPlayIcon(false); }
           buildTrackList();
           if (cb) cb();
           return;
@@ -3087,7 +3087,7 @@
               }
               console.log('[radio] loadChannelTracks fallback', ch, AUDIO_TRACKS);
               audioTrackIdx = 0;
-              if (audioEl) { audioEl.pause(); audioEl.src = ''; setPlayIcon(false); }
+              if (audioEl) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); setPlayIcon(false); }
               buildTrackList();
               if (cb) cb();
             })
@@ -3183,7 +3183,9 @@
         audioTrackIdx = idx;
         console.log('[radio] selected track', audioTrackIdx, AUDIO_TRACKS[audioTrackIdx]);
         if (audioEl && audioEl.dataset) audioEl.dataset.localFallback = '0';
-        audioEl.src = AUDIO_TRACKS[idx].src;
+        // Paused skip selects metadata only; no audio bytes are fetched until Play.
+        if (autoplay) audioEl.src = AUDIO_TRACKS[idx].src;
+        else { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
         audioEl.loop = false;
         console.log('[radio] assigned audio src', audioEl.src);
         if (nowPlaying) nowPlaying.textContent = AUDIO_TRACKS[idx].title || ('Track ' + (idx + 1));
@@ -3215,7 +3217,7 @@
       function audioPlayPause() {
         if (!AUDIO_TRACKS.length) return;
         if (!audioEl.src || audioEl.src === window.location.href) {
-          loadAudioTrack(shuffleEnabled ? Math.floor(Math.random() * AUDIO_TRACKS.length) : 0, true);
+          loadAudioTrack(shuffleEnabled && audioTrackIdx === 0 ? Math.floor(Math.random() * AUDIO_TRACKS.length) : audioTrackIdx, true);
           return;
         }
         if (audioEl.paused) { audioEl.play().catch(function() {}); }
@@ -3229,6 +3231,7 @@
           if (continuousPlay) loadAudioTrack(nextAudioTrackIndex(), true);
         });
         audioEl.addEventListener('error',   function() {
+          if (!audioEl.getAttribute('src') || !AUDIO_STATIONS[activeStation]) return;
           console.log('[radio] audio error on track', audioTrackIdx, AUDIO_TRACKS[audioTrackIdx]);
           failedTrackCount += 1;
           if (!switchToLocalAudioFallback() && continuousPlay && failedTrackCount < AUDIO_TRACKS.length) {
@@ -3291,7 +3294,7 @@
         activeStation = id;
 
         // Pause previous audio
-        if (AUDIO_STATIONS[prev] && audioEl) { audioEl.pause(); setPlayIcon(false); }
+        if (AUDIO_STATIONS[prev] && audioEl) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); setPlayIcon(false); }
         if ((prev === '2' || prev === 'tv') && ytPlayer && ytPlayer.pauseVideo) {
           try { ytPlayer.pauseVideo(); } catch(e) {} setPlayIcon(false);
         }
