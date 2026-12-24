@@ -475,6 +475,7 @@
       <button class="add-media-btn" onclick="importMedia()">+</button>
     </div>
 
+    <div id="localMediaNotice" role="status" style="padding:0.4rem 0.8rem;font-size:0.75rem;color:var(--dim)">Local editing only · Drop clips, photos or audio here · 0 / 250 MiB</div>
     <div class="selected-tools" id="selectedTools"></div>
 
     <!-- Canvas preview -->
@@ -721,6 +722,10 @@
         <input id="editVolume" type="range" min="0" max="100" value="100" oninput="updateSelectedClipFromEditor()" />
         <output id="editVolumeOut">100</output>
       </div>
+      <div class="range-row" id="captionTextRow" hidden><label for="editCaptionText">Caption</label><input id="editCaptionText" type="text" maxlength="240" onchange="updateSelectedClipFromEditor()" /></div>
+      <div class="range-row"><label for="editMute">Mute</label><input type="checkbox" id="editMute" onchange="updateSelectedClipFromEditor()" /></div>
+      <div class="range-row"><label for="editFadeIn">Fade in (sec)</label><input type="number" id="editFadeIn" min="0" max="600" step="0.1" value="0" onchange="updateSelectedClipFromEditor()" /></div>
+      <div class="range-row"><label for="editFadeOut">Fade out (sec)</label><input type="number" id="editFadeOut" min="0" max="600" step="0.1" value="0" onchange="updateSelectedClipFromEditor()" /></div>
       <div class="actions">
         <button class="tool-btn pink" type="button" onclick="deleteSelectedClip()">Delete</button>
         <button class="tool-btn primary" type="button" onclick="closeModal('editModal')">Done</button>
@@ -731,14 +736,14 @@
   <div class="modal-overlay" id="postModal">
     <div class="modal">
       <h2>Publish Project</h2>
-      <p>Choose where this edit should appear. Publishing renders and uploads the current timeline.</p>
+      <p>Your edit stays on your device until you explicitly choose Publish. Prefer a local download and a trusted external video link. TV uploads from this editor are limited to 20 MiB to protect shared storage.</p>
       <label for="postTitle">Title</label>
       <input id="postTitle" maxlength="120" placeholder="Edit title" />
       <label for="postCaption">Caption</label>
       <textarea id="postCaption" placeholder="Write a caption..." rows="2"></textarea>
       <div class="publish-targets">
         <label class="publish-target">
-          <input id="postToBoard" type="checkbox" checked />
+          <input id="postToBoard" type="checkbox" />
           <span class="publish-target-copy"><strong>Community Board</strong><span>Share in the public community feed.</span></span>
         </label>
         <label class="publish-target">
@@ -761,12 +766,12 @@
         </select>
         <label class="tv-compression">
           <input id="postCompressTv" type="checkbox" checked />
-          <span>Compress automatically when the video exceeds the 50 MB TV limit.</span>
+          <span>Compress locally when the video exceeds the 20 MiB editor limit.</span>
         </label>
         <label for="postCompressionTarget">Compressed size</label>
         <select id="postCompressionTarget">
-          <option value="45" selected>Balanced quality (about 45 MB)</option>
-          <option value="30">Smaller file (about 30 MB)</option>
+          <option value="18" selected>Balanced (about 18 MiB)</option>
+          <option value="10">Smaller (about 10 MiB)</option>
         </select>
       </div>
       <div id="postPreview" style="display:none;margin-bottom:0.4rem;">
@@ -825,6 +830,9 @@
     // ────────────────────────────────────────────────────────────
     //  STATE
     // ────────────────────────────────────────────────────────────
+    const LOCAL_FILE_LIMIT = 100 * 1024 * 1024;
+    const LOCAL_PROJECT_LIMIT = 250 * 1024 * 1024;
+    const TV_EDITOR_LIMIT = 20 * 1024 * 1024;
     const STATE = {
       clips: [],
       mediaPool: [],
@@ -1070,11 +1078,20 @@
       return new File([data], name, { type: 'video/mp4' });
     }
 
+    let importInProgress = false;
     async function handleImportedFiles(files) {
+      if (importInProgress) return toast('Wait for the previous files to finish importing.');
+      importInProgress = true;
+      try { await importLocalFiles(files); } finally { importInProgress = false; }
+    }
+
+    async function importLocalFiles(files) {
       const selected = Array.from(files || []).filter(Boolean);
       if (!selected.length) return;
       let imported = 0;
+      let totalBytes = STATE.mediaPool.reduce((sum, item) => sum + (item.file?.size || 0), 0);
       for (const file of selected) {
+        if (!file.size || file.size > LOCAL_FILE_LIMIT || totalBytes + file.size > LOCAL_PROJECT_LIMIT) { toast('File or local project size limit reached (100 MiB/file; 250 MiB/project).'); continue; }
         let activeFile = file;
         const type = getImportedMediaType(activeFile);
         if (!type) {
@@ -1093,9 +1110,11 @@
           }
           try {
             activeFile = await convertVideoForBrowser(activeFile);
+            if (activeFile.size > LOCAL_FILE_LIMIT || totalBytes + activeFile.size > LOCAL_PROJECT_LIMIT) throw new Error('Converted file exceeds local editing size limit.');
             src = URL.createObjectURL(activeFile);
             duration = await readMediaDuration(src, type, activeFile);
           } catch (convertError) {
+            URL.revokeObjectURL(src);
             toast(convertError.message || error.message || 'Video conversion failed');
             continue;
           }
@@ -1109,10 +1128,12 @@
           duration,
         };
         STATE.mediaPool.push(item);
+        totalBytes += activeFile.size;
         addClip({ type, src, file: activeFile, label: activeFile.name, duration, sourceDuration: duration, startTime: type === 'music' ? STATE.playhead : undefined });
         imported++;
       }
       renderMediaPool();
+      document.getElementById('localMediaNotice').textContent = 'Local editing only · Drop clips, photos or audio here · ' + (totalBytes / 1048576).toFixed(1) + ' / 250 MiB';
       if (imported) toast(imported === 1 ? 'Media imported' : imported + ' files imported');
     }
 
@@ -1123,6 +1144,10 @@
     document.getElementById('audioImportInput').addEventListener('change', event => {
       handleImportedFiles(event.target.files).catch(err => toast(err.message || 'Audio import failed'));
     });
+
+    const localDropArea = document.getElementById('mediaPool');
+    localDropArea.addEventListener('dragover', event => { if (Array.from(event.dataTransfer.types).includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } });
+    localDropArea.addEventListener('drop', event => { event.preventDefault(); handleImportedFiles(event.dataTransfer.files).catch(err => toast(err.message || 'Import failed')); });
 
     const FREE_SOUNDS = [
       { id: 'hit', label: 'Impact Hit', duration: 0.55 },
@@ -1253,6 +1278,9 @@
         effectIntensity: 0.7,
         opacity: 1,
         volume: 1,
+        muted: false,
+        fadeIn: 0,
+        fadeOut: 0,
         _text: opts.text || null,
         _fontSize: opts.fontSize || 48,
         _fill: opts.fill || '#ffffff',
@@ -1284,7 +1312,7 @@
     function addTextClip() {
       const label = prompt('Text:', 'Hello');
       if (!label) return;
-      addClip({ type: 'text', label: label.slice(0, 30), text: label, fontSize: 48, fill: '#ffffff', duration: 4 });
+      addClip({ type: 'text', label: label.slice(0, 30), text: label, fontSize: 48, fill: '#ffffff', duration: 4, startTime: STATE.playhead });
     }
 
     function removeClip(id) {
@@ -1428,6 +1456,11 @@
       document.getElementById('editOpacityOut').textContent = String(opacity);
       document.getElementById('editVolume').value = String(volume);
       document.getElementById('editVolumeOut').textContent = String(volume);
+      document.getElementById('captionTextRow').hidden = clip.type !== 'text';
+      document.getElementById('editCaptionText').value = clip.type === 'text' ? clip._text || clip.label : '';
+      document.getElementById('editMute').checked = Boolean(clip.muted);
+      document.getElementById('editFadeIn').value = String(clip.fadeIn || 0);
+      document.getElementById('editFadeOut').value = String(clip.fadeOut || 0);
     }
 
     function openClipEditor() {
@@ -1461,6 +1494,10 @@
       clip.saturation = Number(document.getElementById('editSaturation').value || 0) / 100;
       clip.opacity = Number(document.getElementById('editOpacity').value || 100) / 100;
       clip.volume = Number(document.getElementById('editVolume').value || 100) / 100;
+      if (clip.type === 'text') { clip._text = document.getElementById('editCaptionText').value; clip.label = clip._text.slice(0, 30); }
+      clip.muted = document.getElementById('editMute').checked;
+      clip.fadeIn = Math.max(0, Math.min(clip.duration, Number(document.getElementById('editFadeIn').value) || 0));
+      clip.fadeOut = Math.max(0, Math.min(clip.duration, Number(document.getElementById('editFadeOut').value) || 0));
       document.getElementById('editBrightnessOut').textContent = document.getElementById('editBrightness').value;
       document.getElementById('editContrastOut').textContent = document.getElementById('editContrast').value;
       document.getElementById('editSaturationOut').textContent = document.getElementById('editSaturation').value;
@@ -1838,6 +1875,7 @@
     function play() {
       if (!STATE.clips.length) return;
       if (STATE.playhead >= STATE.duration) STATE.playhead = 0;
+      if (editorAudio) { editorAudio.monitor.gain.value = 1; editorAudio.context.resume().catch(() => {}); }
       STATE.playing = true;
       document.getElementById('playBtn').textContent = '⏸';
       document.getElementById('playbackBadge').style.display = 'block';
@@ -1876,8 +1914,8 @@
       return String(src || '').startsWith('blob:') || String(src || '').startsWith('data:');
     }
 
-    function getOrCreateVideo(src) {
-      if (videoEls[src]) return videoEls[src];
+    function getOrCreateVideo(src, id) {
+      if (videoEls[id]) return videoEls[id];
       const v = document.createElement('video');
       if (!isLocalObjectUrl(src)) v.crossOrigin = 'anonymous';
       v.preload = 'auto';
@@ -1891,17 +1929,50 @@
       v.onerror = () => toast('Video could not play in this browser');
       v.src = src;
       v.load();
-      videoEls[src] = v;
+      videoEls[id] = v;
       return v;
     }
 
-    function getOrCreateAudio(src) {
-      if (audioEls[src]) return audioEls[src];
+    function getOrCreateAudio(src, id) {
+      if (audioEls[id]) return audioEls[id];
       const audio = document.createElement('audio');
+      if (!isLocalObjectUrl(src)) audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
       audio.src = src;
-      audioEls[src] = audio;
+      audioEls[id] = audio;
       return audio;
+    }
+
+    function clipAudioGain(clip, time) {
+      if (clip.muted) return 0;
+      const local = time - clip.startTime;
+      const gain = Math.max(0, Math.min(1, Number(clip.volume == null ? 1 : clip.volume)));
+      const rampIn = clip.fadeIn > 0 ? local / clip.fadeIn : 1;
+      const rampOut = clip.fadeOut > 0 ? (clip.duration - local) / clip.fadeOut : 1;
+      return gain * Math.max(0, Math.min(1, rampIn, rampOut));
+    }
+
+    let editorAudio = null;
+    function setupExportAudio() {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) throw new Error('Audio export needs a browser with Web Audio support.');
+      if (!editorAudio) {
+        const context = new AudioCtx();
+        const destination = context.createMediaStreamDestination();
+        const monitor = context.createGain(); monitor.connect(context.destination);
+        editorAudio = { context, destination, monitor, sources: new Map() };
+      }
+      return editorAudio;
+    }
+
+    function wireMediaAudio(media) {
+      if (!editorAudio) return;
+      if (!editorAudio.sources.has(media)) {
+        const source = editorAudio.context.createMediaElementSource(media);
+        const gain = editorAudio.context.createGain();
+        source.connect(gain); gain.connect(editorAudio.destination); gain.connect(editorAudio.monitor);
+        editorAudio.sources.set(media, gain);
+      }
     }
 
     function syncMediaPlayback() {
@@ -1909,19 +1980,23 @@
       STATE.clips.forEach(clip => {
         if (!['video', 'music'].includes(clip.type) || !clip.src) return;
         const active = STATE.playhead >= clip.startTime && STATE.playhead < clip.startTime + clip.duration;
-        const media = clip.type === 'video' ? getOrCreateVideo(clip.src) : getOrCreateAudio(clip.src);
+        const media = clip.type === 'video' ? getOrCreateVideo(clip.src, clip.id) : getOrCreateAudio(clip.src, clip.id);
+        wireMediaAudio(media);
         if (!active) {
           media.pause();
           return;
         }
-        activeSources.add(clip.src);
+        activeSources.add(clip.id);
         const localTime = STATE.playhead - clip.startTime;
         const sourceTime = Number(clip.trimStart || 0) + localTime * Number(clip.speed || 1);
         try {
           if (Math.abs(media.currentTime - sourceTime) > 0.3) media.currentTime = sourceTime;
           media.playbackRate = Number(clip.speed || 1);
-          media.volume = Math.max(0, Math.min(1, Number(clip.volume == null ? 1 : clip.volume)));
-          media.muted = media.volume === 0;
+          const gain = clipAudioGain(clip, STATE.playhead);
+          if (editorAudio && editorAudio.sources.has(media)) {
+            editorAudio.sources.get(media).gain.value = gain;
+            media.volume = 1; media.muted = false;
+          } else { media.volume = gain; media.muted = gain === 0; }
           if (media.paused) media.play().catch(() => {});
         } catch {}
       });
@@ -2274,7 +2349,7 @@
         }
 
         if (clip.type === 'video' && clip.src) {
-          const v = getOrCreateVideo(clip.src);
+          const v = getOrCreateVideo(clip.src, clip.id);
           try {
             if (!STATE.playing && Math.abs(v.currentTime - sourceTime) > 0.1) {
               v.currentTime = sourceTime;
@@ -2286,15 +2361,32 @@
           } catch {}
         }
 
-        if (clip.type === 'text') {
-          const text = new fabric.IText(clip._text || clip.label, {
-            left: canvas.getWidth()/2, top: canvas.getHeight()/2, fontSize: clip._fontSize||48,
-            fill: clip._fill||'#ffffff', fontFamily: 'Inter, sans-serif', fontWeight: 700,
-            originX: 'center', originY: 'center', textAlign: 'center', selectable: false, evented: false,
-          });
-          canvas.add(text); canvas.renderAll();
-        }
       });
+      // Draw text/captions last; Fabric's renderAll would erase direct video drawing.
+      const captions = active.filter(clip => clip.type === 'text');
+      if (captions.length && active.every(clip => clip.type === 'text' || clip.type === 'music')) canvas.renderAll();
+      for (const clip of captions) {
+        const ctx = canvas.contextContainer;
+        const width = canvas.getWidth(), height = canvas.getHeight();
+        const size = clip._fontSize || 48;
+        ctx.save(); ctx.font = '700 ' + size + 'px Inter, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#12131b'; ctx.lineWidth = Math.max(3, size / 8);
+        ctx.fillStyle = clip._fill || '#ffffff';
+        const words = String(clip._text || clip.label).split(/\s+/);
+        const lines = []; let line = '';
+        for (const word of words) {
+          const next = line ? line + ' ' + word : word;
+          if (line && ctx.measureText(next).width > width * 0.86) { lines.push(line); line = word; } else line = next;
+        }
+        if (line) lines.push(line);
+        lines.slice(0, 5).forEach((value, index) => {
+          const y = height * 0.84 - (Math.min(5, lines.length) - 1 - index) * size * 1.2;
+          ctx.strokeText(value, width / 2, y, width * 0.86);
+          ctx.fillText(value, width / 2, y, width * 0.86);
+        });
+        ctx.restore();
+      }
     }
 
     // Preload images
@@ -2586,7 +2678,8 @@
       const fps = parseInt(document.getElementById('exportFps').value) || 24;
       const quality = parseFloat(document.getElementById('exportQuality').value) || 1;
       const requested = options.format || document.getElementById('exportFormat').value || 'auto';
-      const totalFrames = Math.ceil(STATE.duration * fps);
+      if (!STATE.clips.length || STATE.duration <= 0) { btn.disabled = false; throw new Error('Add media before exporting.'); }
+      if (STATE.duration > 300) { btn.disabled = false; throw new Error('Local video export is limited to 5 minutes per edit.'); }
       const fill = document.getElementById('exportProgressFill');
       const txt = document.getElementById('exportProgressText');
       document.getElementById('exportProgress').className = 'export-progress show';
@@ -2621,7 +2714,8 @@
         return blob;
       }
 
-      // Setup recorder
+      // Record the existing picture plus only imported/authorized media sound, entirely locally.
+      pause();
       const exportCanvas = canvas.lowerCanvasEl || canvasEl;
       if (!exportCanvas || typeof exportCanvas.captureStream !== 'function') {
         throw new Error('This browser cannot record canvas video. Use current Chrome or Edge.');
@@ -2630,7 +2724,16 @@
         throw new Error('This browser does not support video recording.');
       }
       const stream = exportCanvas.captureStream(fps);
-      const mimeCandidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+      const hasAudio = STATE.clips.some(c => ['video', 'music'].includes(c.type) && c.src && !c.muted && c.volume !== 0);
+      if (hasAudio) {
+        // Initialise sources before recording so the first audible clip is included.
+        const mix = setupExportAudio();
+        await mix.context.resume();
+        mix.monitor.gain.value = 0;
+        for (const clip of STATE.clips) if (['video', 'music'].includes(clip.type) && clip.src) wireMediaAudio(clip.type === 'video' ? getOrCreateVideo(clip.src, clip.id) : getOrCreateAudio(clip.src, clip.id));
+        mix.destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
+      }
+      const mimeCandidates = hasAudio ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'] : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
       const mime = mimeCandidates.find(type => MediaRecorder.isTypeSupported(type)) || '';
       const recorderOptions = { videoBitsPerSecond: Math.round(quality * 5000000) };
       if (mime) recorderOptions.mimeType = mime;
@@ -2647,27 +2750,40 @@
         mr.onerror = event => reject(new Error(event.error?.message || 'The browser video recorder failed.'));
       });
 
-      mr.start();
       const origPH = STATE.playhead;
       STATE.playhead = 0;
+      STATE.playing = true;
+      let videoBlob;
+      try {
+      syncMediaPlayback();
+      mr.start();
       const step = 1 / fps;
-
-      for (let f = 0; f <= totalFrames; f++) {
-        STATE.playhead = Math.min(f * step, STATE.duration);
+      const start = performance.now();
+      for (let f = 0; performance.now() - start < STATE.duration * 1000; f++) {
+        STATE.playhead = Math.min(Math.max(0, (performance.now() - start) / 1000), Math.max(0, STATE.duration - 0.001));
+        syncMediaPlayback();
         renderFrame();
         // Wait for async renders to catch up
-        await new Promise(r => setTimeout(r, 1000 / fps));
+        await new Promise(r => setTimeout(r, Math.max(0, 1000 / fps - ((performance.now() - start) % (1000 / fps)))));
         if (f % 5 === 0) {
-          const pct = Math.min(100, (f / totalFrames) * 100);
+          const pct = Math.min(100, (STATE.playhead / STATE.duration) * 100);
           fill.style.width = pct + '%';
-          txt.textContent = `Frame ${f}/${totalFrames} (${Math.round(pct)}%)`;
+          txt.textContent = `Rendering ${fmt(STATE.playhead)} / ${fmt(STATE.duration)} (${Math.round(pct)}%)`;
         }
       }
 
       mr.stop();
       txt.textContent = 'Finalizing...';
-
-      const videoBlob = await done;
+      videoBlob = await done;
+      } finally {
+        // Never stop the reusable Web Audio destination track.
+        if (mr.state !== 'inactive') mr.stop();
+        stream.getVideoTracks().forEach(track => track.stop());
+        pause(); if (editorAudio) editorAudio.monitor.gain.value = 1;
+        STATE.playhead = origPH;
+        renderFrame(); updatePlayhead(); updateTimeDisplay();
+        btn.disabled = false;
+      }
       if (!videoBlob.size) throw new Error('The browser produced an empty video file.');
       const videoName = 'canvas-edit-' + Date.now() + '.webm';
       rememberExport(videoBlob, 'video', videoName);
@@ -2817,7 +2933,7 @@
 
     async function uploadCanvasToTv(blob, session, title, caption, channelSlug, visibility, publishToBoard) {
       if (STATE.exportedKind !== 'video') throw new Error('Faceless TV requires a video export.');
-      if (blob.size > 50 * 1024 * 1024) throw new Error('TV uploads are limited to 50MB.');
+      if (blob.size > TV_EDITOR_LIMIT) throw new Error('Editor TV uploads are limited to 20 MiB. Download locally and use an external video link instead.');
       const uploadName = blob.type === 'video/mp4'
         ? String(STATE.exportedName || 'canvas-edit.webm').replace(/\.[^.]+$/, '') + '.mp4'
         : (STATE.exportedName || 'canvas-edit.webm');
@@ -2932,19 +3048,19 @@
             saveCopyWarning = saveError && saveError.message ? saveError.message : 'The device copy could not be saved.';
           }
         }
-        if (toTv && publishBlob.size > 50 * 1024 * 1024) {
+        if (toTv && publishBlob.size > TV_EDITOR_LIMIT) {
           if (!document.getElementById('postCompressTv').checked) {
-            throw new Error('This video exceeds 50 MB. Enable TV compression or shorten the edit.');
+            throw new Error('This video exceeds 20 MiB. Enable TV compression, shorten the edit or publish an external link.');
           }
-          const targetMb = Number(document.getElementById('postCompressionTarget').value || 45);
+          const targetMb = Number(document.getElementById('postCompressionTarget').value || 18);
           txt.textContent = 'Compressing video for Faceless TV...';
           fill.style.width = '28%';
           publishBlob = await compressVideoForTv(publishBlob, targetMb, percent => {
             fill.style.width = (28 + percent * 0.24) + '%';
             txt.textContent = `Compressing video for Faceless TV... ${percent}%`;
           });
-          if (publishBlob.size > 50 * 1024 * 1024) {
-            throw new Error('The compressed video is still over 50 MB. Choose the smaller file option.');
+          if (publishBlob.size > TV_EDITOR_LIMIT) {
+            throw new Error('Compressed video still exceeds 20 MiB. Choose a smaller option or export to this device.');
           }
           txt.textContent = 'Compression complete.';
         }
@@ -2965,7 +3081,13 @@
           boardPostedByTv = Boolean(tvResult.directory_post_created);
           mediaUrl = tvResult.upload && (tvResult.upload.source_url || tvResult.upload.external_video_url) || '';
         }
-        if (toBoard && !boardPostedByTv) {
+        if (toTv && toBoard && !boardPostedByTv) {
+          // TV already has the binary. Never upload it again as a fallback.
+          txt.textContent = 'TV saved. Board link was not created; retry the Board link separately, not this video upload.';
+          toast('TV saved; Board not linked. No duplicate upload.');
+          return;
+        }
+        if (toBoard && !toTv) {
           txt.textContent = 'Posting to the Board...';
           fill.style.width = '78%';
           const boardResult = await publishCanvasToBoard(publishBlob, session, title, caption);
@@ -3011,7 +3133,7 @@
         const sel = STATE.clips.find(c => c._active);
         if (sel) removeClip(sel.id);
       }
-      if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+      if (e.key === ' ' && !['INPUT','TEXTAREA','SELECT','BUTTON'].includes(document.activeElement.tagName) && !document.activeElement.isContentEditable) { e.preventDefault(); togglePlay(); }
       if (e.key === 'Escape') { canvas.discardActiveObject(); canvas.renderAll(); closeDrawer(); }
     });
 
