@@ -2672,6 +2672,54 @@
       }
     }
 
+    // Wait for actual decoded media, not just a nonempty container header.
+    function waitForMedia(media, event, ready, timeout = 10000) {
+      return new Promise((resolve, reject) => {
+        let timer;
+        const cleanup = () => {
+          clearTimeout(timer);
+          media.removeEventListener(event, check);
+          media.removeEventListener('error', fail);
+        };
+        const fail = () => { cleanup(); reject(new Error('The browser could not decode the video.')); };
+        const check = () => {
+          if (!ready()) return;
+          cleanup(); resolve();
+        };
+        media.addEventListener(event, check);
+        media.addEventListener('error', fail);
+        timer = setTimeout(fail, timeout);
+        if (media.error) fail(); else check();
+      });
+    }
+
+    async function validateRenderedVideo(blob, expectedDuration) {
+      if (!blob || blob.size <= 110) throw new Error('The recorder produced an incomplete video. Try a current Chrome or Edge browser.');
+      const probe = document.createElement('video');
+      probe.muted = true;
+      probe.playsInline = true;
+      probe.preload = 'auto';
+      const url = URL.createObjectURL(blob);
+      try {
+        probe.src = url;
+        await waitForMedia(probe, 'loadeddata', () => probe.readyState >= 2 && probe.videoWidth > 0 && probe.videoHeight > 0);
+        // MediaRecorder WebM files often have an infinite duration until seeking.
+        // Check a decoded frame near the end as well as the initial frame.
+        const expected = Math.max(0, Number(expectedDuration) || 0);
+        const tolerance = Math.min(0.5, expected / 4);
+        if (Number.isFinite(probe.duration) && probe.duration < expected - tolerance) throw new Error('The video ended before the timeline finished.');
+        if (expected > 0.4) {
+          const target = Math.max(0, expected - tolerance);
+          probe.currentTime = target;
+          await waitForMedia(probe, 'seeked', () => !probe.seeking && probe.readyState >= 2 && probe.currentTime >= target - 0.1);
+        }
+      } finally {
+        probe.removeAttribute('src');
+        probe.load();
+        URL.revokeObjectURL(url);
+      }
+    }
+
     async function startExport(options = {}) {
       const btn = document.getElementById('exportBtn');
       btn.disabled = true;
@@ -2718,73 +2766,102 @@
       pause();
       const exportCanvas = canvas.lowerCanvasEl || canvasEl;
       if (!exportCanvas || typeof exportCanvas.captureStream !== 'function') {
+        btn.disabled = false;
         throw new Error('This browser cannot record canvas video. Use current Chrome or Edge.');
       }
       if (typeof window.MediaRecorder !== 'function') {
+        btn.disabled = false;
         throw new Error('This browser does not support video recording.');
       }
-      const stream = exportCanvas.captureStream(fps);
-      const hasAudio = STATE.clips.some(c => ['video', 'music'].includes(c.type) && c.src && !c.muted && c.volume !== 0);
-      if (hasAudio) {
-        // Initialise sources before recording so the first audible clip is included.
-        const mix = setupExportAudio();
-        await mix.context.resume();
-        mix.monitor.gain.value = 0;
-        for (const clip of STATE.clips) if (['video', 'music'].includes(clip.type) && clip.src) wireMediaAudio(clip.type === 'video' ? getOrCreateVideo(clip.src, clip.id) : getOrCreateAudio(clip.src, clip.id));
-        mix.destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
-      }
-      const mimeCandidates = hasAudio ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'] : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
-      const mime = mimeCandidates.find(type => MediaRecorder.isTypeSupported(type)) || '';
-      const recorderOptions = { videoBitsPerSecond: Math.round(quality * 5000000) };
-      if (mime) recorderOptions.mimeType = mime;
-      let mr;
-      try {
-        mr = new MediaRecorder(stream, recorderOptions);
-      } catch {
-        mr = new MediaRecorder(stream);
-      }
-      const chunks = [];
-      mr.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
-      const done = new Promise((resolve, reject) => {
-        mr.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
-        mr.onerror = event => reject(new Error(event.error?.message || 'The browser video recorder failed.'));
-      });
-
+      // Copy the final composited picture into a dedicated capture canvas.
+      // Fabric can clear/redraw its own backing canvas asynchronously.
+      const captureCanvas = document.createElement('canvas');
+      captureCanvas.width = exportCanvas.width;
+      captureCanvas.height = exportCanvas.height;
+      const captureContext = captureCanvas.getContext('2d');
+      if (!captureContext) throw new Error('Could not initialise video capture.');
       const origPH = STATE.playhead;
-      STATE.playhead = 0;
-      STATE.playing = true;
-      let videoBlob;
+      let stream, mr, done, videoBlob;
       try {
-      syncMediaPlayback();
-      mr.start();
-      const step = 1 / fps;
-      const start = performance.now();
-      for (let f = 0; performance.now() - start < STATE.duration * 1000; f++) {
-        STATE.playhead = Math.min(Math.max(0, (performance.now() - start) / 1000), Math.max(0, STATE.duration - 0.001));
-        syncMediaPlayback();
+        invalidateExport();
+        STATE.playhead = 0;
+        // Wait for every imported video to decode before starting the clock.
+        await Promise.all(STATE.clips.filter(c => c.type === 'video' && c.src).map(async clip => {
+          const media = getOrCreateVideo(clip.src, clip.id);
+          await waitForMedia(media, 'loadeddata', () => media.readyState >= 2);
+          const target = Number(clip.trimStart || 0);
+          if (Math.abs(media.currentTime - target) > 0.01) {
+            media.currentTime = target;
+            await waitForMedia(media, 'seeked', () => !media.seeking && media.readyState >= 2);
+          }
+        }));
         renderFrame();
-        // Wait for async renders to catch up
-        await new Promise(r => setTimeout(r, Math.max(0, 1000 / fps - ((performance.now() - start) % (1000 / fps)))));
-        if (f % 5 === 0) {
-          const pct = Math.min(100, (STATE.playhead / STATE.duration) * 100);
-          fill.style.width = pct + '%';
-          txt.textContent = `Rendering ${fmt(STATE.playhead)} / ${fmt(STATE.duration)} (${Math.round(pct)}%)`;
+        captureContext.drawImage(exportCanvas, 0, 0);
+        stream = captureCanvas.captureStream(fps);
+        const track = stream.getVideoTracks()[0];
+        if (!track) throw new Error('The browser returned no video capture track.');
+        const captureFrame = () => {
+          captureContext.drawImage(exportCanvas, 0, 0);
+          if (typeof track.requestFrame === 'function') track.requestFrame();
+        };
+        const hasAudio = STATE.clips.some(c => ['video', 'music'].includes(c.type) && c.src && !c.muted && c.volume !== 0);
+        if (hasAudio) {
+          const mix = setupExportAudio();
+          await mix.context.resume();
+          if (mix.context.state !== 'running') throw new Error('The browser blocked audio playback. Try again from the editor.');
+          mix.monitor.gain.value = 0;
+          for (const clip of STATE.clips) if (['video', 'music'].includes(clip.type) && clip.src) wireMediaAudio(clip.type === 'video' ? getOrCreateVideo(clip.src, clip.id) : getOrCreateAudio(clip.src, clip.id));
+          mix.destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
         }
-      }
-
-      mr.stop();
-      txt.textContent = 'Finalizing...';
-      videoBlob = await done;
+        // Prefer VP8 for broad browser/encoder support. Try each actual constructor,
+        // since a positive isTypeSupported alone does not guarantee availability.
+        const mimeCandidates = hasAudio ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'] : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
+        const recorderOptions = { videoBitsPerSecond: Math.round(quality * 5000000) };
+        for (const mimeType of mimeCandidates) {
+          if (!MediaRecorder.isTypeSupported(mimeType)) continue;
+          try { mr = new MediaRecorder(stream, { ...recorderOptions, mimeType }); break; } catch {}
+        }
+        if (!mr) throw new Error('No supported WebM video recorder is available.');
+        const chunks = [];
+        mr.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+        done = new Promise((resolve, reject) => {
+          mr.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
+          mr.onerror = event => reject(new Error(event.error?.message || 'The browser video recorder failed.'));
+        });
+        // Register rejection handler before starting, then retrieve result after stop.
+        done.catch(() => {});
+        const started = waitForMedia(mr, 'start', () => mr.state === 'recording');
+        mr.start(250);
+        await started;
+        captureFrame();
+        STATE.playing = true;
+        syncMediaPlayback();
+        const start = performance.now();
+        for (let f = 0; performance.now() - start < STATE.duration * 1000; f++) {
+          if (mr.state !== 'recording') throw new Error('The video recorder stopped before the timeline finished.');
+          STATE.playhead = Math.min(Math.max(0, (performance.now() - start) / 1000), Math.max(0, STATE.duration - 0.001));
+          syncMediaPlayback();
+          renderFrame();
+          captureFrame();
+          await new Promise(r => setTimeout(r, Math.max(0, 1000 / fps - ((performance.now() - start) % (1000 / fps)))));
+          if (f % 5 === 0) {
+            const pct = Math.min(100, (STATE.playhead / STATE.duration) * 100);
+            fill.style.width = pct + '%';
+            txt.textContent = `Rendering ${fmt(STATE.playhead)} / ${fmt(STATE.duration)} (${Math.round(pct)}%)`;
+          }
+        }
+        mr.stop();
+        txt.textContent = 'Finalizing...';
+        videoBlob = await done;
+        await validateRenderedVideo(videoBlob, STATE.duration);
       } finally {
-        // Never stop the reusable Web Audio destination track.
-        if (mr.state !== 'inactive') mr.stop();
-        stream.getVideoTracks().forEach(track => track.stop());
+        if (mr && mr.state !== 'inactive') mr.stop();
+        if (stream) stream.getVideoTracks().forEach(track => track.stop());
         pause(); if (editorAudio) editorAudio.monitor.gain.value = 1;
         STATE.playhead = origPH;
         renderFrame(); updatePlayhead(); updateTimeDisplay();
         btn.disabled = false;
       }
-      if (!videoBlob.size) throw new Error('The browser produced an empty video file.');
       const videoName = 'canvas-edit-' + Date.now() + '.webm';
       rememberExport(videoBlob, 'video', videoName);
 
@@ -2922,7 +2999,7 @@
         ]);
         const data = await ffmpeg.readFile(outputName);
         const compressed = new Blob([data], { type: 'video/mp4' });
-        if (!compressed.size) throw new Error('Video compression produced an empty file.');
+        await validateRenderedVideo(compressed, STATE.duration);
         return compressed;
       } finally {
         ffmpegProgressCallback = null;
