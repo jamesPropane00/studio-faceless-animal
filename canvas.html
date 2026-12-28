@@ -1005,19 +1005,41 @@
       return labels[err.code] ? ' (' + labels[err.code] + ')' : '';
     }
 
-    function readMediaDuration(src, type, file) {
-      return new Promise((resolve, reject) => {
-        if (type === 'image') return resolve(4);
-        const media = document.createElement(type === 'music' ? 'audio' : 'video');
-        media.preload = 'metadata';
-        media.onloadedmetadata = () => {
-          const value = Number(media.duration || 0);
-          resolve(Number.isFinite(value) && value > 0 ? value : (type === 'music' ? 10 : 6));
-        };
-        media.onerror = () => reject(new Error(mediaLoadErrorMessage(file, type) + mediaErrorDetail(media)));
+    // Some mobile/browser engines defer decoding detached media elements.
+    // Keep decode probes and timeline media attached, tiny and non-interactive.
+    function mountDecodeMedia(media) {
+      media.preload = 'auto';
+      media.playsInline = true;
+      media.muted = true;
+      media.setAttribute('playsinline', '');
+      media.setAttribute('aria-hidden', 'true');
+      media.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+      document.body.appendChild(media);
+      return media;
+    }
+
+    function disposeDecodeMedia(media) {
+      media.pause();
+      media.removeAttribute('src');
+      media.load();
+      media.remove();
+    }
+
+    async function readMediaDuration(src, type, file) {
+      if (type === 'image') return 4;
+      const media = mountDecodeMedia(document.createElement(type === 'music' ? 'audio' : 'video'));
+      try {
         media.src = src;
         media.load();
-      });
+        await ensureDecodedMedia(media, type, 'Import ' + file.name);
+        const value = Number(media.duration || 0);
+        if (!Number.isFinite(value) || value <= 0) throw new Error('A finite media duration is required.');
+        return value;
+      } catch (error) {
+        throw new Error(mediaLoadErrorMessage(file, type) + mediaErrorDetail(media) + ' ' + error.message);
+      } finally {
+        disposeDecodeMedia(media);
+      }
     }
 
     let ffmpegInstance = null;
@@ -1286,7 +1308,7 @@
         _fill: opts.fill || '#ffffff',
       };
       // Detect actual video duration if video type
-      if (clip.type === 'video' && clip.src) {
+      if (clip.type === 'video' && clip.src && !opts.sourceDuration) {
         const tmp = document.createElement('video');
         tmp.preload = 'metadata';
         tmp.onloadedmetadata = () => {
@@ -1316,6 +1338,16 @@
     }
 
     function removeClip(id) {
+      for (const cache of [videoEls, audioEls]) {
+        const media = cache[id];
+        if (!media) continue;
+        if (editorAudio?.sources.has(media)) {
+          editorAudio.sources.get(media).disconnect();
+          editorAudio.sources.delete(media);
+        }
+        disposeDecodeMedia(media);
+        delete cache[id];
+      }
       STATE.clips = STATE.clips.filter(c => c.id !== id);
       invalidateExport();
       recalcDuration(); renderTimeline();
@@ -1916,7 +1948,7 @@
 
     function getOrCreateVideo(src, id) {
       if (videoEls[id]) return videoEls[id];
-      const v = document.createElement('video');
+      const v = mountDecodeMedia(document.createElement('video'));
       if (!isLocalObjectUrl(src)) v.crossOrigin = 'anonymous';
       v.preload = 'auto';
       v.muted = true;
@@ -1927,19 +1959,20 @@
         if (active) renderFrame();
       };
       v.onerror = () => toast('Video could not play in this browser');
+      videoEls[id] = v;
       v.src = src;
       v.load();
-      videoEls[id] = v;
       return v;
     }
 
     function getOrCreateAudio(src, id) {
       if (audioEls[id]) return audioEls[id];
-      const audio = document.createElement('audio');
+      const audio = mountDecodeMedia(document.createElement('audio'));
       if (!isLocalObjectUrl(src)) audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
-      audio.src = src;
       audioEls[id] = audio;
+      audio.src = src;
+      audio.load();
       return audio;
     }
 
@@ -2673,49 +2706,74 @@
     }
 
     // Wait for actual decoded media, not just a nonempty container header.
-    function waitForMedia(media, event, ready, timeout = 10000) {
+    function waitForMedia(media, event, ready, timeout = 10000, stage = 'Media readiness') {
       return new Promise((resolve, reject) => {
-        let timer;
+        let timer, poll;
+        const events = Array.from(new Set([event, 'loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'timeupdate', 'playing']));
         const cleanup = () => {
-          clearTimeout(timer);
-          media.removeEventListener(event, check);
+          clearTimeout(timer); clearInterval(poll);
+          events.forEach(name => media.removeEventListener(name, check));
           media.removeEventListener('error', fail);
         };
-        const fail = () => { cleanup(); reject(new Error('The browser could not decode the video.')); };
+        const diagnostic = () => ' (readyState=' + (media.readyState ?? 'n/a') + ', state=' + (media.state ?? 'n/a') + ', time=' + (media.currentTime ?? 'n/a') + ')' + mediaErrorDetail(media);
+        const fail = () => { cleanup(); reject(new Error(stage + ': browser media error' + diagnostic())); };
         const check = () => {
+          if (media.error) return fail();
           if (!ready()) return;
           cleanup(); resolve();
         };
-        media.addEventListener(event, check);
+        events.forEach(name => media.addEventListener(name, check));
         media.addEventListener('error', fail);
-        timer = setTimeout(fail, timeout);
-        if (media.error) fail(); else check();
+        poll = setInterval(check, 50);
+        timer = setTimeout(() => { cleanup(); reject(new Error(stage + ': timed out' + diagnostic())); }, timeout);
+        check();
       });
+    }
+
+    async function ensureDecodedMedia(media, type, stage) {
+      const ready = () => media.readyState >= 2 && !media.seeking && (type !== 'video' || (media.videoWidth > 0 && media.videoHeight > 0));
+      if (ready()) return;
+      // Muted playback is a fallback when preload alone does not decode a frame.
+      const wasMuted = media.muted;
+      media.muted = true;
+      try {
+        if (media.paused) Promise.resolve(media.play()).catch(() => {});
+        await waitForMedia(media, 'loadeddata', ready, 15000, stage);
+      } finally {
+        media.pause();
+        media.muted = wasMuted;
+      }
     }
 
     async function validateRenderedVideo(blob, expectedDuration) {
       if (!blob || blob.size <= 110) throw new Error('The recorder produced an incomplete video. Try a current Chrome or Edge browser.');
-      const probe = document.createElement('video');
-      probe.muted = true;
-      probe.playsInline = true;
-      probe.preload = 'auto';
+      const probe = mountDecodeMedia(document.createElement('video'));
       const url = URL.createObjectURL(blob);
       try {
         probe.src = url;
-        await waitForMedia(probe, 'loadeddata', () => probe.readyState >= 2 && probe.videoWidth > 0 && probe.videoHeight > 0);
-        // MediaRecorder WebM files often have an infinite duration until seeking.
-        // Check a decoded frame near the end as well as the initial frame.
+        probe.load();
+        await ensureDecodedMedia(probe, 'video', 'Rendered video initial frame');
         const expected = Math.max(0, Number(expectedDuration) || 0);
         const tolerance = Math.min(0.5, expected / 4);
         if (Number.isFinite(probe.duration) && probe.duration < expected - tolerance) throw new Error('The video ended before the timeline finished.');
         if (expected > 0.4) {
           const target = Math.max(0, expected - tolerance);
-          probe.currentTime = target;
-          await waitForMedia(probe, 'seeked', () => !probe.seeking && probe.readyState >= 2 && probe.currentTime >= target - 0.1);
+          // Prefer seeking, but streaming WebM may have no seekable range until
+          // played. In that case verify actual playback through the target.
+          let canSeek = false;
+          for (let i = 0; i < (probe.seekable?.length || 0); i++) {
+            if (probe.seekable.start(i) <= target && probe.seekable.end(i) >= target) canSeek = true;
+          }
+          if (canSeek) {
+            probe.currentTime = target;
+            await waitForMedia(probe, 'seeked', () => !probe.seeking && probe.readyState >= 2 && probe.currentTime >= target - 0.1, 15000, 'Rendered video final frame');
+          } else {
+            await probe.play();
+            await waitForMedia(probe, 'timeupdate', () => probe.readyState >= 2 && probe.currentTime >= target - 0.1, Math.ceil(expected * 1000) + 15000, 'Rendered video playback duration');
+          }
         }
       } finally {
-        probe.removeAttribute('src');
-        probe.load();
+        disposeDecodeMedia(probe);
         URL.revokeObjectURL(url);
       }
     }
@@ -2785,14 +2843,14 @@
       try {
         invalidateExport();
         STATE.playhead = 0;
-        // Wait for every imported video to decode before starting the clock.
-        await Promise.all(STATE.clips.filter(c => c.type === 'video' && c.src).map(async clip => {
-          const media = getOrCreateVideo(clip.src, clip.id);
-          await waitForMedia(media, 'loadeddata', () => media.readyState >= 2);
+        // Wait for imported video and audio before starting the clock.
+        await Promise.all(STATE.clips.filter(c => ['video', 'music'].includes(c.type) && c.src).map(async clip => {
+          const media = clip.type === 'video' ? getOrCreateVideo(clip.src, clip.id) : getOrCreateAudio(clip.src, clip.id);
+          await ensureDecodedMedia(media, clip.type, 'Source clip ' + clip.label);
           const target = Number(clip.trimStart || 0);
           if (Math.abs(media.currentTime - target) > 0.01) {
             media.currentTime = target;
-            await waitForMedia(media, 'seeked', () => !media.seeking && media.readyState >= 2);
+            await waitForMedia(media, 'seeked', () => !media.seeking && media.readyState >= 2 && Math.abs(media.currentTime - target) < 0.15, 15000, 'Source trim ' + clip.label);
           }
         }));
         renderFrame();
@@ -2830,7 +2888,7 @@
         });
         // Register rejection handler before starting, then retrieve result after stop.
         done.catch(() => {});
-        const started = waitForMedia(mr, 'start', () => mr.state === 'recording');
+        const started = waitForMedia(mr, 'start', () => mr.state === 'recording', 10000, 'Recorder startup');
         mr.start(250);
         await started;
         captureFrame();
