@@ -36,18 +36,49 @@ probe.duration = 3;
 probe.seeking = false;
 probe.currentTime = 0;
 probe.removeAttribute = () => {};
+probe.setAttribute = () => {};
+probe.style = {};
+probe.remove = () => {};
+probe.pause = () => {};
 probe.load = () => {};
+probe.seekable = {length: 1, start: () => 0, end: () => 3};
 let revoked = false;
 const exportContext = vm.createContext({
-  document: { createElement: () => probe },
+  document: { createElement: () => probe, body: { appendChild() {} } },
   URL: { createObjectURL: () => 'blob:fixture', revokeObjectURL: () => { revoked = true; } },
-  setTimeout, clearTimeout,
+  setTimeout, clearTimeout, setInterval, clearInterval,
 });
-vm.runInContext(script.slice(validateStart, validateEnd), exportContext);
+const decodeStart = script.indexOf('    function mediaErrorDetail');
+const decodeEnd = script.indexOf('    let ffmpegInstance', decodeStart);
+vm.runInContext(script.slice(decodeStart, decodeEnd) + script.slice(validateStart, validateEnd), exportContext);
 (async () => {
   await assert.rejects(exportContext.validateRenderedVideo({size: 110}, 3), /incomplete video/);
   await assert.doesNotReject(exportContext.validateRenderedVideo({size: 12000}, 3));
   assert(revoked, 'temporary playback URL must be revoked');
+  // Readiness can move without a loadeddata event, e.g. data-saver or
+  // a late listener. Playback fallback must decode before resolving.
+  const cold = new EventTarget();
+  cold.readyState = 1; cold.videoWidth = 0; cold.videoHeight = 0;
+  cold.paused = true; cold.muted = false;
+  cold.play = () => { setTimeout(() => { cold.readyState = 2; cold.videoWidth = 320; cold.videoHeight = 180; }, 70); return Promise.resolve(); };
+  cold.pause = () => {};
+  await exportContext.ensureDecodedMedia(cold, 'video', 'Cold source');
+  assert.equal(cold.muted, false);
+  assert.equal(cold.videoWidth, 320);
+  const rejected = new EventTarget();
+  rejected.readyState = 1;
+  rejected.error = { code: 3 };
+  await assert.rejects(exportContext.waitForMedia(rejected, 'loadeddata', () => false, 100, 'Source test'), /Source test.*decode failed/);
+  const stalled = new EventTarget();
+  stalled.readyState = 1;
+  await assert.rejects(exportContext.waitForMedia(stalled, 'loadeddata', () => false, 75, 'Source stalled'), /Source stalled: timed out/);
+  // Recorder WebM without a seekable range must play through target.
+  probe.seekable = {length: 0};
+  probe.currentTime = 0;
+  probe.play = () => { setTimeout(() => { probe.currentTime = 2.6; }, 75); return Promise.resolve(); };
+  await assert.doesNotReject(exportContext.validateRenderedVideo({ size: 12000 }, 3));
+  assert.equal(probe.currentTime, 2.6);
+  probe.seekable = {length: 1, start: () => 0, end: () => 3};
   probe.duration = 0.1;
   await assert.rejects(exportContext.validateRenderedVideo({size: 12000}, 3), /ended before/);
   assert(script.indexOf('await validateRenderedVideo(videoBlob') < script.indexOf("rememberExport(videoBlob, 'video'"));
