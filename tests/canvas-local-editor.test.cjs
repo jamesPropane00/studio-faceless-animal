@@ -42,6 +42,17 @@ probe.remove = () => {};
 probe.pause = () => {};
 probe.load = () => {};
 probe.seekable = {length: 1, start: () => 0, end: () => 3};
+let callback, callbackId = 0, sparseVideo = false;
+probe.requestVideoFrameCallback = cb => { callback = cb; return ++callbackId; };
+probe.cancelVideoFrameCallback = () => { callback = null; };
+probe.play = () => {
+  for (let i = 0; i < 13; i++) setTimeout(() => {
+    const mediaTime = sparseVideo ? Math.min(i / 4, 0.8) : i / 4;
+    if (!sparseVideo || i < 2) callback?.(0, {mediaTime});
+    if (i === 12) probe.currentTime = 3;
+  }, 5 * (i + 1));
+  return Promise.resolve();
+};
 let revoked = false;
 const exportContext = vm.createContext({
   document: { createElement: () => probe, body: { appendChild() {} } },
@@ -72,17 +83,22 @@ vm.runInContext(script.slice(decodeStart, decodeEnd) + script.slice(validateStar
   const stalled = new EventTarget();
   stalled.readyState = 1;
   await assert.rejects(exportContext.waitForMedia(stalled, 'loadeddata', () => false, 75, 'Source stalled'), /Source stalled: timed out/);
-  // Recorder WebM without a seekable range must play through target.
+  // Audio time can reach the expected end while only two video frames decode.
   probe.seekable = {length: 0};
   probe.currentTime = 0;
-  probe.play = () => { setTimeout(() => { probe.currentTime = 2.6; }, 75); return Promise.resolve(); };
+  sparseVideo = true;
+  await assert.rejects(exportContext.validateRenderedVideo({ size: 12000 }, 3), /did not produce enough video frames/);
+  assert.equal(probe.currentTime, 3);
+  probe.currentTime = 0;
+  sparseVideo = false;
   await assert.doesNotReject(exportContext.validateRenderedVideo({ size: 12000 }, 3));
-  assert.equal(probe.currentTime, 2.6);
   probe.seekable = {length: 1, start: () => 0, end: () => 3};
   probe.duration = 0.1;
   await assert.rejects(exportContext.validateRenderedVideo({size: 12000}, 3), /ended before/);
   assert(script.indexOf('await validateRenderedVideo(videoBlob') < script.indexOf("rememberExport(videoBlob, 'video'"));
-  assert(script.includes('captureContext.drawImage(exportCanvas, 0, 0)'));
+  assert(script.includes('captureContext.drawImage(exportCanvas, 0, 0, captureCanvas.width, captureCanvas.height)'));
+  assert(script.includes('captureCanvas.captureStream(0)'));
+  assert(script.includes('document.body.appendChild(captureCanvas)'));
   assert(script.includes('track.requestFrame()'));
   assert(script.includes('await validateRenderedVideo(compressed, STATE.duration)'));
   console.log('Header-only export rejection, decoded-media validation and publication guards passed.');
