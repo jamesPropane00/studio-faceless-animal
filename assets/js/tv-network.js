@@ -664,8 +664,25 @@
     return supabaseUrl + '/storage/v1/object/public/tv-media/' + storagePath;
   }
 
+  function youtubeVideoId(value) {
+    try {
+      const url = new URL(String(value || '').trim());
+      if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+      const host = url.hostname.toLowerCase();
+      let id = '';
+      if (host === 'youtu.be') {
+        id = /^\/([^/]+)\/?$/.exec(url.pathname)?.[1] || '';
+      } else if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(host)) {
+        if (url.pathname === '/watch') id = url.searchParams.get('v') || '';
+        else id = /^\/(?:shorts|embed|live)\/([^/]+)\/?$/.exec(url.pathname)?.[1] || '';
+      }
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+    } catch { return ''; }
+  }
+
   function videoSource(item) {
     if (!item) return '';
+    if (embedSource(item)) return '';
     return item.source_url ||
       item.external_video_url ||
       item.video_url ||
@@ -678,7 +695,24 @@
 
   function embedSource(item) {
     if (!item) return '';
-    return item.embed_url || item.external_embed_url || item.iframe_url || '';
+    var id = youtubeVideoId(item.source_url || item.external_video_url || item.embed_url || item.external_embed_url || item.iframe_url || '');
+    return id ? 'https://www.youtube.com/embed/' + id + '?autoplay=0&rel=0' : '';
+  }
+
+  function renderYoutubePrompt(container, embed, title) {
+    var id = youtubeVideoId(embed);
+    if (!container || !id) return;
+    var safeEmbed = 'https://www.youtube.com/embed/' + id + '?autoplay=0&rel=0';
+    var watch = 'https://www.youtube.com/watch?v=' + id;
+    container.innerHTML = '<div class="tv-screen-placeholder"><div><strong>YouTube video</strong>' +
+      '<button class="tv-btn" type="button" data-tv-load-youtube>Load YouTube player</button> ' +
+      '<a class="tv-btn" href="' + watch + '" target="_blank" rel="noopener noreferrer">Watch on YouTube</a></div></div>';
+    container.querySelector('[data-tv-load-youtube]').addEventListener('click', function (event) {
+      event.stopPropagation();
+      container.innerHTML = '<iframe class="tv-inline-frame" src="' + safeEmbed + '" title="' + escapeHtml(title) +
+        '" loading="lazy" allow="fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>' +
+        '<a href="' + watch + '" target="_blank" rel="noopener noreferrer">Watch on YouTube if playback is unavailable</a>';
+    }, { once: true });
   }
 
   function hasPlayableVideo(item) {
@@ -928,7 +962,9 @@
       : [];
     var base = channelItems.length ? channelItems : playable;
     state.lineupKey = currentLineupKey();
-    state.playlist = shuffleItems(base, state.lineupKey + ':' + (channelSlug || 'all'));
+    // Linked YouTube videos require explicit selection; don't interrupt an otherwise native autoplay lineup.
+    var native = base.filter(function (item) { return Boolean(videoSource(item)); });
+    state.playlist = shuffleItems(native.length ? native : base, state.lineupKey + ':' + (channelSlug || 'all'));
     state.playlistIndex = state.playlist.length ? 0 : -1;
   }
 
@@ -1035,7 +1071,21 @@
 
   function mainVideoMarkup(source) {
     var button = state.soundUnlocked ? '' : '<button class="tv-sound-toggle" type="button" data-tv-sound-toggle aria-label="Turn on TV sound">Sound</button>';
-    return '<video class="tv-main-video" controls autoplay muted playsinline preload="metadata" src="' + escapeHtml(source) + '"></video>' + button;
+    return '<video class="tv-main-video" controls muted playsinline preload="none" src="' + escapeHtml(source) + '"></video>' + button;
+  }
+
+  // Display only a static cover until a viewer requests this particular video.
+  function renderNativeVideoPrompt(container, source, title, image) {
+    container.innerHTML = '<div class="tv-screen-placeholder"><div><img alt="" loading="lazy" src="' +
+      escapeHtml(image || 'assets/neon-dreams/covers/cover-thumb.jpg') +
+      '"><strong>' + escapeHtml(title) + '</strong><button class="tv-btn" type="button" data-tv-load-native>Play video</button></div></div>';
+    var button = container.querySelector('[data-tv-load-native]');
+    button.addEventListener('click', function () {
+      stopActivePlayback();
+      container.innerHTML = mainVideoMarkup(source);
+      activateVideos(container);
+      playMainVideoNow(container);
+    }, { once: true });
   }
 
   function stopActivePlayback() {
@@ -1076,6 +1126,8 @@
     if (current) {
       featureUpload(current);
       setActiveCard(uploadKey(current));
+      var loadButton = el.screen && el.screen.querySelector('[data-tv-load-native]');
+      if (loadButton) loadButton.click();
       return;
     }
     renderEmptyFeature();
@@ -1084,20 +1136,11 @@
   function playMainVideoNow(root) {
     var video = root && root.querySelector ? root.querySelector('.tv-main-video') : null;
     if (!video) return;
-    var start = function () {
-      try {
-        var playPromise = video.play();
-        if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch(function () {});
-        }
-      } catch (err) {}
-    };
-    if (video.readyState >= 2) {
-      start();
-    } else {
-      video.addEventListener('loadeddata', start, { once: true });
-      video.addEventListener('canplay', start, { once: true });
-    }
+    // play() on the explicit click starts the request even with preload="none".
+    try {
+      var playPromise = video.play();
+      if (playPromise && typeof playPromise.catch === 'function') playPromise.catch(function () {});
+    } catch (err) {}
   }
 
   function restoreInlineArchiveCard(card) {
@@ -1111,9 +1154,7 @@
     var duration = card.getAttribute('data-duration') || 'Video';
     var embed = card.getAttribute('data-embed') || '';
     thumb.innerHTML = [
-      source
-        ? '<video class="tv-thumb-video" muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>'
-        : '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
+      '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
       '<button class="tv-play" type="button" aria-label="Play ' + escapeHtml(card.getAttribute('data-title') || 'video') + '"><span class="tv-play-mark" aria-hidden="true"><i></i><i></i></span></button>',
       '<span class="tv-meta">' + escapeHtml(duration) + '</span>',
     ].join('');
@@ -1151,7 +1192,7 @@
     card.classList.add('is-inline-playing');
 
     if (source) {
-      thumb.innerHTML = '<video class="tv-inline-video" controls autoplay playsinline preload="metadata" src="' + escapeHtml(source) + '"></video>';
+      thumb.innerHTML = '<video class="tv-inline-video" controls playsinline preload="none" src="' + escapeHtml(source) + '"></video>';
       var video = thumb.querySelector('.tv-inline-video');
       if (video) {
         video.muted = false;
@@ -1169,13 +1210,13 @@
           playPromise.catch(function () {});
         }
         bindInlineArchiveSwipe(video, card);
-        video.addEventListener('ended', function () { playArchiveOffset(card, 1); });
+        // Continue only on the viewer's next explicit selection or swipe.
       }
       return;
     }
 
     if (embed) {
-      thumb.innerHTML = '<iframe class="tv-inline-frame" src="' + escapeHtml(embed) + '" title="' + escapeHtml(title) + '" loading="eager" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>';
+      renderYoutubePrompt(thumb, embed, title);
     }
   }
 
@@ -1388,9 +1429,7 @@
         '<article class="tv-channel-video" data-channel-video-key="' + escapeHtml(key) + '">',
           '<a class="tv-channel-video-main" href="tv.html?channel=' + encodeURIComponent(slug) + '&video=' + encodeURIComponent(key) + '#tv-watch">',
             '<span class="tv-channel-video-thumb">',
-              source
-                ? '<video muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>'
-                : '<img src="' + escapeHtml(imageUrl) + '" alt="" loading="lazy" />',
+              '<img src="' + escapeHtml(imageUrl) + '" alt="" loading="lazy" />',
             '</span>',
             '<strong>' + escapeHtml(title) + '</strong>',
             '<small>' + escapeHtml(item.description || item.copy || 'Faceless TV video') + '</small>',
@@ -1460,7 +1499,7 @@
 
     el.recentUploads.innerHTML = playable.slice(0, 10).map(function (item) {
       var source = videoSource(item);
-      var preview = source ? '<video class="tv-upload-preview" muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>' : '';
+      var preview = '<img class="tv-upload-preview" loading="lazy" alt="" src="' + escapeHtml(item.thumb_url || item.image || 'assets/neon-dreams/covers/cover-thumb.jpg') + '">';
       return [
         '<div class="tv-list-item">',
           '<strong>' + escapeHtml(item.title || 'Untitled broadcast') + '</strong>',
@@ -1673,9 +1712,7 @@
       return [
         '<article class="tv-card" tabindex="0" data-key="' + escapeHtml(key) + '" data-upload-id="' + escapeHtml(uploadId) + '" data-title="' + escapeHtml(title) + '" data-copy="' + escapeHtml(description) + '" data-image="' + escapeHtml(image) + '" data-duration="' + escapeHtml(duration) + '" data-source="' + escapeHtml(source) + '" data-embed="' + escapeHtml(embed) + '" data-likes="' + escapeHtml(likes) + '" data-dislikes="' + escapeHtml(dislikes) + '" data-file-type="' + escapeHtml(fileType) + '" data-channel-slug="' + escapeHtml(channelSlug) + '" data-channel-name="' + escapeHtml(channelName) + '">',
           '<div class="tv-thumb">',
-            source
-              ? '<video class="tv-thumb-video" muted playsinline preload="metadata" src="' + escapeHtml(source) + '#t=0.1"></video>'
-              : '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
+            '<div class="tv-screen-preview"><img src="' + escapeHtml(image) + '" alt="" loading="lazy" /></div>',
             '<button class="tv-play" type="button" aria-label="Play ' + escapeHtml(title) + '"><span class="tv-play-mark" aria-hidden="true"><i></i><i></i></span></button>',
             '<span class="tv-meta">' + escapeHtml(duration) + '</span>',
           '</div>',
@@ -1721,7 +1758,7 @@
       renderEmptyFeature();
       return;
     }
-    state.autoplaying = true;
+    state.autoplaying = false;
     featureUpload(first);
     setActiveCard(uploadKey(first));
   }
@@ -1807,14 +1844,13 @@
 
     if (source) {
       stopActivePlayback();
-      el.screen.innerHTML = mainVideoMarkup(source);
-      activateVideos(el.screen);
+      renderNativeVideoPrompt(el.screen, source, title, item.thumb_url || item.image);
       return;
     }
 
     if (embed) {
       stopActivePlayback();
-      el.screen.innerHTML = '<iframe src="' + escapeHtml(embed) + '" title="' + escapeHtml(title) + '" loading="eager" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>';
+      renderYoutubePrompt(el.screen, embed, title);
       return;
     }
 
@@ -1849,67 +1885,21 @@
       try {
         var isMain = video.classList.contains('tv-main-video');
         var isInlineArchive = video.classList.contains('tv-inline-video');
-        video.muted = isMain ? !state.soundUnlocked : true;
+        video.muted = isMain ? !state.soundUnlocked : !isInlineArchive;
         video.defaultMuted = video.muted;
         video.playsInline = true;
-        video.autoplay = isMain || isInlineArchive;
-        video.loop = !isMain && !isInlineArchive;
-        video.preload = 'metadata';
-
-        if (isInlineArchive) {
-          video.controls = true;
-          return;
-        }
-
-        if (!isMain) {
-          video.autoplay = false;
-          video.controls = false;
-          video.pause();
-          video.addEventListener('error', function () {
-            var thumb = video.closest ? video.closest('.tv-thumb, .tv-channel-video-thumb') : null;
-            if (thumb) thumb.classList.add('is-video-preview-unavailable');
-          }, { once: true });
-          video.addEventListener('loadedmetadata', function () {
-            try {
-              if (Number.isFinite(video.duration) && video.duration > 0.2) video.currentTime = 0.1;
-            } catch (err) {}
-          }, { once: true });
-          return;
-        }
-
+        video.autoplay = false;
+        video.loop = false;
+        video.preload = 'none';
+        video.controls = isMain || isInlineArchive;
         if (isMain) {
-          video.addEventListener('loadedmetadata', function () { syncScreenRatio(video); });
-          video.addEventListener('loadeddata', function () { syncScreenRatio(video); });
-          video.addEventListener('canplay', function () { syncScreenRatio(video); });
-          video.addEventListener('playing', function () { syncScreenRatio(video); });
-          video.addEventListener('resize', function () { syncScreenRatio(video); });
+          ['loadedmetadata','loadeddata','canplay','playing','resize'].forEach(function (event) {
+            video.addEventListener(event, function () { syncScreenRatio(video); });
+          });
           syncScreenRatio(video);
           queueRatioChecks(video);
-          if (!state.manualSelection) {
-            video.addEventListener('ended', playNextUpload, { once: true });
-          }
-          video.addEventListener('error', function () {
-            if (!state.manualSelection) window.setTimeout(playNextUpload, 800);
-          }, { once: true });
         }
-
-        var startPreview = function () {
-          try {
-            if (video.ended && Number.isFinite(video.duration)) video.currentTime = 0;
-            var playPromise = video.play();
-            if (playPromise && typeof playPromise.catch === 'function') {
-              playPromise.catch(function () {});
-            }
-          } catch (err) {}
-        };
-
-        if (video.readyState >= 2) {
-          startPreview();
-        } else {
-          video.addEventListener('loadeddata', startPreview, { once: true });
-          video.addEventListener('canplay', startPreview, { once: true });
-          video.load();
-        }
+        // No load(), play(), automatic next, or background retry here.
       } catch (err) {}
     });
   }
@@ -1968,20 +1958,29 @@
     if (!session) throw new Error('Sign in first.');
     if (!channelSlug) throw new Error('Choose a channel.');
     if (!title) throw new Error('Enter a title.');
-    if (!file || typeof file.size !== 'number') throw new Error('Choose a video file.');
-    if (file.size > MAX_UPLOAD_BYTES) throw new Error('50MB max while Faceless TV is in test mode. Choose a smaller video for now.');
+    var sourceUrl = String(upload.source_url || '').trim();
+    if (sourceUrl && file) throw new Error('Choose a video file or YouTube link, not both.');
+    if (sourceUrl && (!youtubeVideoId(sourceUrl) || upload.rights_confirmed !== true || upload.visibility !== 'public')) throw new Error('Confirm sharing rights and enter a valid public YouTube URL.');
+    if (!sourceUrl && (!file || typeof file.size !== 'number')) throw new Error('Choose a video file or YouTube link.');
+    if (file && file.size > MAX_UPLOAD_BYTES) throw new Error('50MB max while Faceless TV is in test mode. Choose a smaller video for now.');
 
-    var safeName = file.name || upload.file_name || 'clip.webm';
+    var safeName = file && file.name || upload.file_name || 'clip.webm';
     var body = new FormData();
     body.append('channel_slug', channelSlug);
     body.append('title', title);
     body.append('description', upload.description || '');
     body.append('visibility', upload.visibility || 'public');
-    body.append('file_name', safeName);
-    body.append('file_type', file.type || upload.file_type || 'video/webm');
-    body.append('file_size_bytes', String(file.size));
-    body.append('publish_to_directory', upload.publish_to_directory === false ? 'false' : 'true');
-    body.append('file', file, safeName);
+    if (sourceUrl) {
+      body.append('source_url', sourceUrl);
+      body.append('rights_confirmed', 'true');
+      body.append('publish_to_directory', 'false');
+    } else {
+      body.append('file_name', safeName);
+      body.append('file_type', file.type || upload.file_type || 'video/webm');
+      body.append('file_size_bytes', String(file.size));
+      body.append('publish_to_directory', upload.publish_to_directory === false ? 'false' : 'true');
+      body.append('file', file, safeName);
+    }
 
     return fetchJson(API.uploads, {
       method: 'POST',
@@ -2254,6 +2253,8 @@
       var description = el.uploadForm.description.value;
       var visibility = el.uploadForm.visibility.value;
       var file = selectedUploadFile();
+      var sourceUrl = String(el.uploadForm.source_url.value || '').trim();
+      var rights = el.uploadForm.rights_confirmed.checked;
       updateUploadSizeNote(file);
 
       if (!channelSlug) {
@@ -2264,11 +2265,17 @@
         setStatus(el.uploadStatus, 'Enter a title.', 'error');
         return;
       }
-      if (!file) {
-        setStatus(el.uploadStatus, 'Choose a video file.', 'error');
+      if (sourceUrl && file) {
+        setStatus(el.uploadStatus, 'Choose a video file or YouTube link, not both.', 'error'); return;
+      }
+      if (sourceUrl && (!youtubeVideoId(sourceUrl) || !rights || visibility !== 'public')) {
+        setStatus(el.uploadStatus, 'Enter a valid public YouTube link and confirm sharing rights.', 'error'); return;
+      }
+      if (!file && !sourceUrl) {
+        setStatus(el.uploadStatus, 'Choose a video file or YouTube link.', 'error');
         return;
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
+      if (file && file.size > MAX_UPLOAD_BYTES) {
         setStatus(el.uploadStatus, '50MB max while Faceless TV is in test mode. Choose a smaller video for now.', 'error');
         return;
       }
@@ -2282,6 +2289,8 @@
           description: description,
           visibility: visibility,
           file: file,
+          source_url: sourceUrl,
+          rights_confirmed: rights,
           headers: authHeaders(),
         });
         setStatus(el.uploadStatus, 'Upload published: ' + (result.upload && result.upload.title ? result.upload.title : 'done'), 'success');
@@ -2294,7 +2303,7 @@
         setCompressionStatus('');
         await loadNetwork();
       } catch (err) {
-        if (!state.localMode) {
+        if (!state.localMode || sourceUrl) {
           setStatus(el.uploadStatus, err.message || 'Upload failed.', 'error');
           return;
         }
