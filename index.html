@@ -1305,6 +1305,41 @@
         display: none;
       }
     }
+
+    /* Studio hub: connected navigation only; existing products own their permissions. */
+    .studio-hub {
+      display:grid; gap:1rem; padding:clamp(1rem,2.5vw,1.65rem);
+      border:1px solid rgba(169,126,255,.27); border-radius:18px;
+      background:linear-gradient(145deg,rgba(70,32,110,.20),rgba(11,11,17,.95) 60%);
+    }
+    .studio-hub-header {display:flex;justify-content:space-between;gap:1rem;align-items:end;flex-wrap:wrap}
+    .studio-hub h2 {font-size:clamp(1.45rem,3vw,2.1rem);line-height:1.12;margin:.35rem 0}
+    .studio-hub h3 {font-size:1.05rem;margin:0 0 .55rem}
+    .studio-hub p {font-size:.9rem;line-height:1.55;color:#bdbac9;margin:0}
+    .studio-hub-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem}
+    .studio-hub-card {display:flex;flex-direction:column;gap:.35rem;min-width:0;padding:.85rem;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:rgba(255,255,255,.035);text-decoration:none;color:#f5f2fc;transition:border-color .17s,background .17s}
+    .studio-hub-card:hover,.studio-hub-card:focus-visible{background:rgba(167,139,250,.11);border-color:#a78bfa}
+    .studio-hub-card:focus-visible,.studio-hub a:focus-visible {outline:2px solid #f4c76a;outline-offset:3px}
+    .studio-hub-card strong {font-size:.98rem;line-height:1.35}
+    .studio-hub-card span {color:#c5c1cf;font-size:.82rem;line-height:1.45}
+    .studio-hub-card .studio-hub-label {font-size:.67rem;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#ceb2ff}
+    .studio-projects {display:grid;grid-template-columns:1fr 1fr;gap:.8rem;min-width:0}
+    .studio-hub-panel {min-width:0;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:rgba(0,0,0,.18);padding:1rem}
+    .studio-hub-list {display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+    .studio-hub-list a {display:flex;flex-direction:column;gap:.2rem;text-decoration:none;color:#f9f7ff;line-height:1.3;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);padding:.7rem;border-radius:10px}
+    .studio-hub-list a:hover {border-color:#a78bfa}
+    .studio-hub-list a span {font-size:.76rem;color:#c5c1cf}
+    .studio-hub-list a .studio-project-status {color:#f4c76a}
+    .studio-metrics {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem;margin:.75rem 0}
+    .studio-metric {padding:.75rem;background:rgba(167,139,250,.09);border-radius:10px}
+    .studio-metric strong {display:block;font-size:1.3rem;color:#e0cbff}
+    .studio-metric span {display:block;font-size:.76rem;color:#c5c1cf;line-height:1.3}
+    .studio-hub .studio-track-note {font-size:.75rem;margin:.45rem 0 .65rem;color:#bdbac9}
+    .studio-hub-inline-links {display:flex;gap:.6rem;flex-wrap:wrap}
+    .studio-hub-inline-links a {font-size:.83rem;font-weight:750;color:#e4ccff;text-decoration:underline;text-underline-offset:3px}
+    @media(max-width:860px) {.studio-projects {grid-template-columns:1fr}}
+    @media(max-width:650px) {.studio-hub-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:370px) {.studio-hub-grid,.studio-hub-list,.studio-metrics{grid-template-columns:1fr}}
   </style>
   <link rel="stylesheet" href="assets/css/widget-hub.css" />
 </head>
@@ -1385,6 +1420,84 @@
           <a class="signal-poster" href="neon-dreams.html" aria-label="Open Neon Dreams">
             <img src="assets/mascot-animal.png" alt="Faceless Animal Studios character artwork" />
           </a>
+        </div>
+      </section>
+
+
+      <section class="studio-hub" id="studio-hub" aria-labelledby="studio-hub-heading">
+        <header class="studio-hub-header">
+          <div>
+            <div class="signal-tag">Creator Studio · One workspace</div>
+            <h2 id="studio-hub-heading">Create, edit, publish, connect.</h2>
+            <p>Move from an idea to a finished release using the existing Faceless tools. Your creator account and private media stay separate from the public network.</p>
+          </div>
+          <a class="btn btn-primary" href="dashboard.html">Open my workspace →</a>
+        </header>
+        <div class="studio-hub-grid" aria-label="Creator workflow">
+          <a class="studio-hub-card" href="ai.html">
+            <span class="studio-hub-label">01 · Create</span>
+            <strong>Faceless AI</strong>
+            <span>Develop ideas, request images and music, and save available outputs. Generation depends on account and connected models.</span>
+          </a>
+          <a class="studio-hub-card" href="canvas.html">
+            <span class="studio-hub-label">02 · Edit</span>
+            <strong>Canvas video &amp; art</strong>
+            <span>Import images, audio and video, edit projects, export, and choose on-site publishing destinations.</span>
+          </a>
+          <a class="studio-hub-card" href="my-media.html">
+            <span class="studio-hub-label">03 · Organize</span>
+            <strong>My media library</strong>
+            <span>Sign in to manage and search your uploads; check sharing settings before release.</span>
+          </a>
+          <a class="studio-hub-card" href="tv.html#tv-studio">
+            <span class="studio-hub-label">04 · Video release</span>
+            <strong>Faceless TV Studio</strong>
+            <span>Choose your channel, add video titles and descriptions, and set visibility.</span>
+          </a>
+          <a class="studio-hub-card" href="dashboard.html">
+            <span class="studio-hub-label">05 · Music release</span>
+            <strong>Tracks &amp; radio</strong>
+            <span>Open your member dashboard and choose Tracks to upload and manage audio, subject to your account quota.</span>
+          </a>
+          <a class="studio-hub-card" href="network.html#post-form-section">
+            <span class="studio-hub-label">06 · Share</span>
+            <strong>Signal social feed</strong>
+            <span>Post updates, connect with creators and share your releases through the existing community board.</span>
+          </a>
+        </div>
+        <div class="studio-projects">
+          <section class="studio-hub-panel" aria-labelledby="studio-projects-heading">
+            <h3 id="studio-projects-heading">Explore Studio projects</h3>
+            <div class="studio-hub-list">
+              <a href="neon-dreams.html"><strong>Neon Dreams Club</strong><span>Stories, comics &amp; characters</span></a>
+              <a href="stages-of-mazes.html"><strong>Stages of Mazes</strong><span class="studio-project-status">Multiplayer test lane · game not playable here yet</span></a>
+              <a href="tv.html"><strong>Faceless TV</strong><span>Independent video network</span></a>
+              <a href="radio.html"><strong>Faceless Radio</strong><span>Broadcasts &amp; music</span></a>
+              <a href="music.html"><strong>DJ Faceless Animal</strong><span>Music &amp; featured tracks</span></a>
+              <a href="art-school.html"><strong>Art School</strong><span>Creative learning &amp; discovery</span></a>
+            </div>
+          </section>
+          <section class="studio-hub-panel" aria-labelledby="studio-analytics-heading">
+            <h3 id="studio-analytics-heading">Studio activity snapshot</h3>
+            <p>Public network activity only. Sign in for account and creator activity.</p>
+            <div class="studio-metrics" aria-label="Recently approved community posts">
+              <div class="studio-metric"><strong id="studio-count-posts">—</strong><span>Recent public posts</span></div>
+              <div class="studio-metric"><strong id="studio-count-media">—</strong><span>Recent posts with media</span></div>
+            </div>
+            <p class="studio-track-note" id="studio-metrics-status" role="status">Loading public board snapshot…</p>
+            <div class="studio-hub-inline-links">
+              <a href="network.html#posts-feed">View public network</a>
+              <a href="dashboard.html#tab-overview">My account activity · sign in</a>
+            </div>
+            <p class="studio-track-note">External platform analytics and combined publishing reports are not connected to this snapshot.</p>
+          </section>
+        </div>
+        <div class="studio-hub-inline-links" aria-label="Additional creator tools">
+          <a href="my-page.html">My creator page</a>
+          <a href="my-pages.html">Manage pages</a>
+          <a href="apps.html">All apps</a>
+          <a href="market.html">Marketplace</a>
+          <a href="games.html">Games</a>
         </div>
       </section>
 
@@ -1521,6 +1634,28 @@
     }
 
   </script>
+
+  <script>window.__FAS_CONFIG = window.__FAS_CONFIG || { supabaseUrl: '', supabaseAnonKey: '', ready: false };</script>
+  <script src="assets/js/env.js" onerror="void 0"></script>
+  <script type="module">
+    const status = document.getElementById('studio-metrics-status');
+    const posts = document.getElementById('studio-count-posts');
+    const media = document.getElementById('studio-count-media');
+    try {
+      const { getBoardPosts } = await import('./assets/js/services/board.js');
+      const result = await Promise.race([
+        getBoardPosts({ limit: 50 }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Public board timeout')), 10000))
+      ]);
+      if (result.error || !Array.isArray(result.data)) throw new Error('Public board unavailable');
+      posts.textContent = String(result.data.length);
+      media.textContent = String(result.data.filter(item => Boolean(item.media_url)).length);
+      status.textContent = 'Latest up to 50 approved, visible board posts. Sample, not all-time totals.';
+    } catch (_) {
+      status.textContent = 'Public board activity unavailable right now. Open the network to check again.';
+    }
+  </script>
+
   <script type="module" src="assets/js/widget-hub.js"></script>
 <script src="/assets/script.js?v=20260808-ecosystem-nav-fix"></script>
 <script src="/assets/js/canonical-ecosystem-nav.js?v=3"></script>
