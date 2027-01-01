@@ -19,6 +19,22 @@ function cleanText(value, limit) {
   return String(value || '').trim().replace(/\s+/g, ' ').slice(0, limit);
 }
 
+function youtubeVideoId(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+    const host = url.hostname.toLowerCase();
+    let id = '';
+    if (host === 'youtu.be') {
+      id = /^\/([^/]+)\/?$/.exec(url.pathname)?.[1] || '';
+    } else if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(host)) {
+      if (url.pathname === '/watch') id = url.searchParams.get('v') || '';
+      else id = /^\/(?:shorts|embed|live)\/([^/]+)\/?$/.exec(url.pathname)?.[1] || '';
+    }
+    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+  } catch { return ''; }
+}
+
 function extensionFor(fileName, fileType) {
   const match = String(fileName || '').toLowerCase().match(/\.([a-z0-9]{2,5})$/);
   if (match) return match[1] === 'jpeg' ? 'jpg' : match[1];
@@ -111,6 +127,7 @@ async function readUploadPayload(request) {
       file_type: form.get('file_type') || (file && file.type) || 'video/mp4',
       file_size_bytes: Number(form.get('file_size_bytes') || (file && file.size) || 0),
       source_url: form.get('source_url') || form.get('sourceUrl') || '',
+      rights_confirmed: form.get('rights_confirmed') === 'true',
       thumb_url: form.get('thumb_url') || '',
       external_video_id: form.get('external_video_id') || '',
       duration_seconds: form.get('duration_seconds') || null,
@@ -240,10 +257,10 @@ export async function onRequestPost(context) {
     const title = cleanText(body.title, 120);
     const description = cleanText(body.description, 500);
     const visibility = String(body.visibility || 'public').toLowerCase() === 'private' ? 'private' : 'public';
-    const publishToDirectory = body.publish_to_directory !== false;
-    const fileName = cleanText(body.file_name || 'clip.mp4', 120);
-    const fileType = String(body.file_type || 'video/mp4').toLowerCase();
-    const sourceUrl = cleanText(body.source_url || body.sourceUrl || '', 500);
+    let publishToDirectory = body.publish_to_directory !== false;
+    let fileName = cleanText(body.file_name || 'clip.mp4', 120);
+    let fileType = String(body.file_type || 'video/mp4').toLowerCase();
+    let sourceUrl = cleanText(body.source_url || body.sourceUrl || '', 500);
     const selectedFile = body.file && typeof body.file.arrayBuffer === 'function' ? body.file : null;
 
     if (!channelSlug) return json({ ok: false, error: 'Choose a channel.' }, 400);
@@ -251,23 +268,67 @@ export async function onRequestPost(context) {
     if (!sourceUrl && !selectedFile) return json({ ok: false, error: 'Select a video file or provide a source URL.' }, 400);
     if (body.file_b64) return json({ ok: false, error: 'Base64 video uploads are no longer supported. Upload the selected File or Blob directly.' }, 400);
 
+    // Link publishing has a separate fail-closed credential check, not just a
+    // client-supplied username. Never upload or copy the remote media.
+    let externalVideoId = null;
+    let accountId = user.account_id || null;
+    if (!selectedFile) {
+      const id = youtubeVideoId(sourceUrl);
+      if (!id) return json({ ok: false, error: 'Use a valid HTTPS YouTube video URL.' }, 400);
+      if (body.rights_confirmed !== true || visibility !== 'public') return json({ ok: false, error: 'Confirm you have rights to share a public YouTube video.' }, 400);
+      if (!username || typeof user.ph !== 'string' || !user.ph) return json({ ok: false, error: 'Please sign in again before publishing a link.' }, 401);
+      const valid = await supabaseFetch(context.env, '/rest/v1/rpc/verify_member_password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_username: username, p_hash: user.ph })
+      });
+      if (!valid.ok) return json({ ok: false, error: 'Could not verify your account.' }, 503);
+      if (valid.data !== true) return json({ ok: false, error: 'Authentication failed. Please sign in again.' }, 401);
+      const verified = await supabaseFetch(context.env, '/rest/v1/member_accounts?select=id,username&username=eq.' + encodeURIComponent(username) + '&limit=1');
+      if (!verified.ok) return json({ ok: false, error: 'Could not verify your account.' }, 503);
+      const member = Array.isArray(verified.data) ? verified.data[0] : null;
+      if (!member) return json({ ok: false, error: 'Authentication failed. Please sign in again.' }, 401);
+      accountId = member.id;
+      externalVideoId = id;
+      sourceUrl = 'https://www.youtube.com/watch?v=' + id;
+      fileName = 'youtube-' + id;
+      fileType = 'text/html';
+      publishToDirectory = false; // Board's native media renderer cannot play links.
+    } else if (sourceUrl) {
+      return json({ ok: false, error: 'Choose a video file or a YouTube link, not both.' }, 400);
+    }
+
     const channelRes = await supabaseFetch(context.env, `/rest/v1/tv_channels?select=*&channel_slug=eq.${encodeURIComponent(channelSlug)}&limit=1`, {
       headers: {
         apikey: getSupabaseConfig(context.env).key,
         Authorization: `Bearer ${getSupabaseConfig(context.env).key}`,
       },
     });
+    if (!channelRes.ok) return json({ ok: false, error: 'Could not verify the destination channel.' }, 503);
     const channel = Array.isArray(channelRes.data) ? channelRes.data[0] : null;
     if (!channel && channelSlug !== 'faceless-animal-studios') {
       return json({ ok: false, error: 'Channel not found.' }, 404);
+    }
+    // The existing network exposes a synthetic main channel rather than a
+    // database row. Only the verified studio owner may link there.
+    if (!channel && externalVideoId && username !== 'jamespropane00') {
+      return json({ ok: false, error: 'Only the studio owner may link to the main channel.' }, 403);
     }
     if (channel && cleanUsername(channel.username) !== username) {
       return json({ ok: false, error: 'You can only upload to your own channel.' }, 403);
     }
 
+    if (externalVideoId) {
+      const filters = 'select=*&storage_path=is.null&external_video_id=eq.' + encodeURIComponent(externalVideoId) +
+        '&channel_slug=eq.' + encodeURIComponent(channelSlug) + '&username=eq.' + encodeURIComponent(username) + '&limit=1';
+      const existing = await supabaseFetch(context.env, '/rest/v1/tv_uploads?' + filters);
+      if (!existing.ok) return json({ ok: false, error: 'Could not check whether this video is already linked.' }, 503);
+      if (Array.isArray(existing.data) && existing.data.length) return json({ ok: true, upload: existing.data[0], already_linked: true, storage_path: null, file_size: 0 });
+    }
+
     let storagePath = null;
     let publicSrc = sourceUrl || null;
-    const fileSize = Number(body.file_size_bytes || selectedFile?.size || 0) || null;
+    const fileSize = externalVideoId ? 0 : (Number(body.file_size_bytes || selectedFile?.size || 0) || null);
 
     if (selectedFile) {
       if (selectedFile.size > MAX_BYTES) {
@@ -296,7 +357,7 @@ export async function onRequestPost(context) {
     }
 
     const insertRow = {
-      account_id: user.account_id || null,
+      account_id: accountId,
       username,
       channel_id: channel?.id || null,
       channel_slug: channelSlug,
@@ -309,8 +370,8 @@ export async function onRequestPost(context) {
       file_size_bytes: fileSize,
       storage_path: storagePath,
       source_url: publicSrc,
-      thumb_url: body.thumb_url || null,
-      external_video_id: body.external_video_id || null,
+      thumb_url: externalVideoId ? null : (body.thumb_url || null),
+      external_video_id: externalVideoId || body.external_video_id || null,
       external_video_url: publicSrc,
       duration_seconds: body.duration_seconds || null,
       is_published: true,
