@@ -2745,6 +2745,38 @@
       }
     }
 
+    // Sample the source clocks, not pixel changes: a still shot can be intentional.
+    // Do not publish a partial recording when the tab is throttled or a decoder stalls.
+    function captureGuard(fps, start) {
+      const limit = Math.max(350, 4000 / fps);
+      let last = start;
+      const clocks = new Map();
+      return (now, playhead, clips, videos) => {
+        if (now - last > limit) throw new Error('Video capture fell behind. Keep the editor in the foreground and retry.');
+        let ready = true;
+        const active = new Set();
+        for (const clip of clips) {
+          if (clip.type !== 'video' || !clip.src || playhead < clip.startTime || playhead >= clip.startTime + clip.duration) continue;
+          const v = videos[clip.id];
+          if (v?.error) throw new Error('Video decoding failed: ' + clip.label);
+          active.add(clip.id);
+          const target = clipSourceTime(clip, playhead - clip.startTime);
+          const clock = clocks.get(clip.id) || { time: -1, at: now };
+          if (v && !v.seeking && v.readyState >= 2 && v.videoWidth && v.videoHeight && Math.abs(v.currentTime - target) <= 0.3) {
+            if (v.currentTime > clock.time) {
+              clock.time = v.currentTime;
+              clock.at = now;
+            }
+          } else ready = false;
+          if (now - clock.at > limit) throw new Error('Video playback stalled: ' + clip.label);
+          clocks.set(clip.id, clock);
+        }
+        for (const id of clocks.keys()) if (!active.has(id)) clocks.delete(id);
+        if (ready) last = now;
+        return ready;
+      };
+    }
+
     async function validateRenderedVideo(blob, expectedDuration) {
       if (!blob || blob.size <= 110) throw new Error('The recorder produced an incomplete video. Try a current Chrome or Edge browser.');
       const probe = mountDecodeMedia(document.createElement('video'));
@@ -2891,16 +2923,18 @@
         const started = waitForMedia(mr, 'start', () => mr.state === 'recording', 10000, 'Recorder startup');
         mr.start(250);
         await started;
-        captureFrame();
         STATE.playing = true;
         syncMediaPlayback();
         const start = performance.now();
+        const canCapture = captureGuard(fps, start);
         for (let f = 0; performance.now() - start < STATE.duration * 1000; f++) {
           if (mr.state !== 'recording') throw new Error('The video recorder stopped before the timeline finished.');
           STATE.playhead = Math.min(Math.max(0, (performance.now() - start) / 1000), Math.max(0, STATE.duration - 0.001));
           syncMediaPlayback();
-          renderFrame();
-          captureFrame();
+          if (canCapture(performance.now(), STATE.playhead, STATE.clips, videoEls)) {
+            renderFrame();
+            captureFrame();
+          }
           await new Promise(r => setTimeout(r, Math.max(0, 1000 / fps - ((performance.now() - start) % (1000 / fps)))));
           if (f % 5 === 0) {
             const pct = Math.min(100, (STATE.playhead / STATE.duration) * 100);
@@ -2908,6 +2942,7 @@
             txt.textContent = `Rendering ${fmt(STATE.playhead)} / ${fmt(STATE.duration)} (${Math.round(pct)}%)`;
           }
         }
+        if (!canCapture(performance.now(), STATE.playhead, STATE.clips, videoEls)) throw new Error('The final video frame was not ready.');
         mr.stop();
         txt.textContent = 'Finalizing...';
         videoBlob = await done;
