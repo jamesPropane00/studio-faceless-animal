@@ -51,6 +51,36 @@ const exportContext = vm.createContext({
 const decodeStart = script.indexOf('    function mediaErrorDetail');
 const decodeEnd = script.indexOf('    let ffmpegInstance', decodeStart);
 vm.runInContext(script.slice(decodeStart, decodeEnd) + script.slice(validateStart, validateEnd), exportContext);
+vm.runInContext(script.slice(script.indexOf('    function clipSourceTime'), script.indexOf('    function isTimedFeatureActive')), exportContext);
+const video = { id: 'v', type: 'video', src: 'blob:fixture', startTime: 1, duration: 2, trimStart: 4, speed: 2, label: 'street' };
+const frame = { readyState: 2, videoWidth: 320, videoHeight: 180, currentTime: 4, seeking: false };
+const sample = exportContext.captureGuard(30, 0);
+const check = (ms, t) => sample(ms, t, [video], { v: frame });
+assert.equal(check(0, 0), true); // no active video; static images remain allowed
+assert.equal(check(30, 1), true);
+frame.seeking = true;
+assert.equal(check(60, 1.03), false);
+frame.seeking = false;
+frame.readyState = 1;
+assert.equal(check(90, 1.06), false);
+frame.readyState = 2;
+frame.currentTime = 4.2;
+assert.equal(check(130, 1.1), true);
+assert.equal(check(160, 1.13), true); // multiple samples of a low-fps source
+assert.equal(check(200, 1.3), false); // wrong frame after a speed/trim change
+assert.throws(() => check(520, 1.49), /fell behind/);
+const stalledClock = exportContext.captureGuard(24, 0);
+const slow = { ...video, speed: 0.5, startTime: 0 };
+frame.currentTime = 4;
+for (const ms of [0, 100, 200, 300]) assert(stalledClock(ms, ms / 1000, [slow], { v: frame }));
+assert.throws(() => stalledClock(360, 0.36, [slow], { v: frame }), /stalled: street/);
+const transitions = exportContext.captureGuard(30, 0);
+assert(transitions(0, 1, [video], { v: frame }));
+assert(transitions(200, 3, [video], {})); // clip has ended
+assert(transitions(400, 4, [{ ...video, startTime: 4 }], { v: frame }));
+assert.throws(() => transitions(450, 4.05, [video, { ...video, id: 'b', startTime: 4 }], { b: {error: {code: 3}} }), /decoding failed/);
+assert(script.indexOf('if (canCapture(performance.now()') < script.indexOf('          captureFrame();'));
+console.log('Capture guard: trim, speed, seeking, decode errors, frame gaps, stalled clocks and clip changes passed.');
 (async () => {
   await assert.rejects(exportContext.validateRenderedVideo({size: 110}, 3), /incomplete video/);
   await assert.doesNotReject(exportContext.validateRenderedVideo({size: 12000}, 3));
